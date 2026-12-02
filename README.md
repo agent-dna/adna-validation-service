@@ -34,7 +34,7 @@ At start the server prints its AgentDNA ID: whitelist it on the admin server. Ru
 
 ## What the gateway calls
 
-1. **Before forwarding:** `POST /validation/v1/check {"path", "body", "headers"}`. The service runs the whitelist (everyone who signed the workflow), GRADE and CBAC checks. On a yes, it returns the plain call to forward (`method`, `path`, `content_type`, `body`) and the person's `run_id`, so the gateway can fetch their key for the app. On a no, it returns the status and reason, and the refusal is recorded.
+1. **Before forwarding:** `POST /validation/v1/check {"path", "body", "headers"}`. The service runs the whitelist (everyone who signed the workflow), GRADE and CBAC checks. On a yes, it returns the plain call to forward (`method`, `path`, `content_type`, `body`) and the person's `run_id` and `signer_did` (who signed the workflow's first step), so the gateway can get the person's key for the app from IBS, which checks the signer is that run's person. On a no, it returns the status and reason, and the refusal is recorded.
 2. **After the app answers:** `POST /validation/v1/answered {"workflow", "status", "content_type", "body"}`. The service signs the app's answer, or records the error. The gateway sends back what it returns.
 
 Calls without a workflow aren't AgentDNA's: the gateway handles them as it would without AgentDNA. If the service can't be reached, calls with a workflow are refused. The full request and answer formats are in [adna_validation/validator.py](adna_validation/validator.py). `GET /health` answers `{"status": "ok"}` while the service is up.

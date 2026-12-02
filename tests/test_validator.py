@@ -41,6 +41,11 @@ def agent_call_root_run_id(verdict):
     return load_workflow(json.loads(verdict["workflow"])).get_root_envelope().run_id
 
 
+def agent_call_root_signer(verdict):
+    """Who signed the person's first step, read from the workflow the service signed."""
+    return load_workflow(json.loads(verdict["workflow"])).get_root_envelope().from_
+
+
 def agent_call(user, agent, path, data):
     """The person asks, the agent signs a call: the body a gateway receives."""
     task = user.build(
@@ -76,6 +81,7 @@ def test_validator_allows_and_says_what_to_forward(user, agent, second_agent, re
     )
     assert json.loads(verdict["body"]) == {"title": "x"}
     assert verdict["run_id"] == agent_call_root_run_id(verdict)
+    assert verdict["signer_did"] == agent_call_root_signer(verdict)
     step = load_workflow(json.loads(verdict["workflow"]))
     assert signers_in_line(step) == [
         second_agent.get_actor_id(),
