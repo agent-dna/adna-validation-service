@@ -4,17 +4,20 @@ services:
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /kong/kong.yml
-      KONG_PLUGINS: bundled,agentdna-validation,env-key
+      KONG_PLUGINS: bundled,agentdna-validation,env-key,ibs-key
       KONG_LUA_PACKAGE_PATH: /kong/?.lua;;
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 10m  # keep bodies in memory, so the plugins can read them
       KONG_PROXY_LISTEN: 0.0.0.0:8000
       KONG_ADMIN_LISTEN: "off"
       STRIPE_AUTH: ${STRIPE_AUTH}                   # the apps' keys: only Kong has them
       JIRA_AUTH: ${JIRA_AUTH}
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}         # ibs-key: Kong's password for IBS
+      GATEWAY_PRIVATE_KEY: ${GATEWAY_PRIVATE_KEY:-} # ibs-key: opens the keys IBS seals to Kong
     volumes:
       - ./kong.yml:/kong/kong.yml:ro
       - ./agentdna-validation:/kong/kong/plugins/agentdna-validation:ro
       - ./env-key:/kong/kong/plugins/env-key:ro
+      - ./ibs-key:/kong/kong/plugins/ibs-key:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"  # reach the validation service on Linux too
     ports:

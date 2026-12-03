@@ -14,7 +14,7 @@ support lead ──REST──▶ Support Agent (LLM) ──REST──▶ Payment
 - `support_agent.py`: its LLM reads the request and the customer's email (`inbox/`), and decides the refund and the ticket. It asks the Payments Agent to refund, and opens the Jira ticket through Kong. Its answer joins both.
 - `payments_agent.py`: refunds the payment in Stripe, through Kong.
 - The validation service: `adna-validation-service`, which `start.sh` starts with this folder's `.env`. Kong calls it on every call: whitelist, GRADE and CBAC. It signs an "allowed" step, and then the app's answer.
-- `kong/`: Kong, with the `agentdna-validation` plugin, and `env-key`, which adds Stripe's or Jira's key only to calls the validation service allowed.
+- `kong/`: Kong, with the `agentdna-validation` plugin, and `env-key`, which adds Stripe's or Jira's key only to calls the validation service allowed. `ibs-key` (optional) adds the person's own key instead, from IBS: see [A person's own key](#a-persons-own-key-ibs-key).
 - `policies/`: what each agent may do. Each identity registers it on its first run, and CBAC checks calls against it.
 
 Each agent changes three lines to take part: `SignedRequest(...)` to open a call, `signed_request.client(...)` for its own calls, and `signed_request.respond(...)` to answer.
@@ -70,6 +70,7 @@ python make_payment.py        # prints STRIPE_PAYMENT_INTENT=pi_...
 | `STRIPE_PAYMENT_INTENT` | The payment to refund, from `make_payment.py`. |
 | `JIRA_AUTH` | `Basic ` followed by base64 of `email:api_token` (`echo -n "you@example.com:TOKEN" \| base64`). Only Kong uses it. |
 | `JIRA_PROJECT` | The Jira project's key, such as `KAN`. |
+| `GATEWAY_API_KEY`, `GATEWAY_PRIVATE_KEY` | Only for `ibs-key`. Kong's password for IBS, and Kong's private key (EC P-256 JWK). Only Kong uses them. |
 | `AGENTDNA_AUTH_EVIDENCE`, `AGENTDNA_FINGERPRINT_KEY` | Switch on AgentDNA's authentication evidence, which is off by default. With it on, the dashboard shows Stripe and Jira behind the gateway, and which key reached each one. See [Authentication evidence](https://github.com/agent-dna/agentdna#authentication-evidence) in the AgentDNA README. |
 
 ## Run
@@ -84,3 +85,39 @@ python support_lead.py 4822      # order 4822: the prompt injection, refused at 
 Each run refunds in Stripe's test mode, opens a real Jira ticket, and records the workflow on the provenance layer.
 
 Logs are in `logs/`. On the dashboard, each run shows the support lead's request, both agents' calls, the validation service's "allowed" (or its refusal), and the apps' signed answers.
+
+## A person's own key (ibs-key)
+
+`env-key` puts one shared key on every call: the company's Stripe key. Some apps should be called as the person instead, with their own GitHub or Jira account. `ibs-key` does that. The person logs in through IBS (`agentdna.login(auth_server_url=...)`), IBS keeps their app keys, and Kong gets a key only for a call in that person's live run, signed by them. The agent never holds it.
+
+For each call the validation service allowed, `ibs-key`:
+
+1. Sends `run_id` and `signer_did` to IBS `/user-auth/v1/token`. IBS checks the signer is that run's person.
+2. Gets the key back sealed to Kong's public key (a JWE, good for 60 seconds, for this run and app only), and opens it with Kong's private key.
+3. Puts it on the call as `Authorization: Bearer ...`.
+
+If IBS says no, its answer goes back to the agent unchanged. For an app the person hasn't approved yet, that's `403 consent_required` with `Retry-After`: their SDK shows them the approval link, and the agent waits and tries again. A call without a run gets `403 no_run`. If IBS doesn't answer, the call is refused (`503 ibs_unavailable`). The validation service records every refusal.
+
+`ibs-key` is plain Lua, like the other two plugins, and runs on the official Kong image. It opens the sealed key with the OpenSSL that ships with Kong (`kong/ibs-key/sealed_token.lua`).
+
+To use it:
+
+1. Make Kong's key pair. The private half goes in this `.env` as `GATEWAY_PRIVATE_KEY`, the public half in IBS's `.env` as `GATEWAY_ENCRYPTION_KEY` (this needs `pip install joserfc`):
+
+```sh
+python -c "from joserfc.jwk import ECKey; import json; k = ECKey.generate_key('P-256', parameters={'kid': 'kong-1'}); print('GATEWAY_PRIVATE_KEY=' + json.dumps(k.as_dict(private=True))); print('GATEWAY_ENCRYPTION_KEY=' + json.dumps(k.as_dict(private=False)))"
+```
+
+2. Put IBS's `GATEWAY_API_KEY` in this `.env` too.
+3. Use `ibs-key` instead of `env-key` on the app's route in `kong/kong.yml`. `app` is the app's name in IBS:
+
+```yaml
+    plugins:
+      - name: ibs-key
+        config:
+          ibs_url: https://user-auth-dev.agentdna.io
+          app: github
+          validation_url: http://host.docker.internal:8810
+          gateway_api_key: "{vault://env/gateway-api-key}"          # GATEWAY_API_KEY in .env
+          gateway_private_key: "{vault://env/gateway-private-key}"  # GATEWAY_PRIVATE_KEY in .env
+```
