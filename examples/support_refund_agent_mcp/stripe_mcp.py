@@ -8,19 +8,19 @@ other way has no key, and Stripe refuses it.
 """
 
 import httpx
-from mcp.server.fastmcp import Context, FastMCP
+from fastmcp import FastMCP
+from fastmcp.server.dependencies import get_http_headers
 
-# JSON answers, not an event stream: the validation service signs them
-mcp = FastMCP("stripe", port=8813, stateless_http=True, json_response=True, log_level="WARNING")
+mcp = FastMCP("stripe")
 
 
-@mcp.tool()
-async def refund(payment_intent: str, amount: int, ctx: Context) -> dict:
+@mcp.tool
+async def refund(payment_intent: str, amount: int) -> dict:
     """Refund a Stripe payment. amount is in pence."""
     async with httpx.AsyncClient(timeout=60) as client:
         response = await client.post(
             "https://api.stripe.com/v1/refunds",
-            headers=key_from_kong(ctx),
+            headers=key_from_kong(),
             data={"payment_intent": payment_intent, "amount": amount},
         )
     if response.status_code != 200:
@@ -29,13 +29,21 @@ async def refund(payment_intent: str, amount: int, ctx: Context) -> dict:
     return {"refund": refunded["id"], "amount": refunded["amount"], "status": refunded["status"]}
 
 
-def key_from_kong(ctx: Context) -> dict:
+def key_from_kong() -> dict:
     """The key Kong put on this call, if it did."""
-    request = ctx.request_context.request
-    key = request.headers.get("authorization") if request else None
+    key = get_http_headers(include={"authorization"}).get("authorization")
     return {"Authorization": key} if key else {}
 
 
 if __name__ == "__main__":
     print("Stripe MCP      :8813")
-    mcp.run(transport="streamable-http")
+    # Stateless, JSON answers: each tools/call stands alone
+    mcp.run(
+        transport="http",
+        host="127.0.0.1",
+        port=8813,
+        stateless_http=True,
+        json_response=True,
+        log_level="WARNING",
+        show_banner=False,
+    )

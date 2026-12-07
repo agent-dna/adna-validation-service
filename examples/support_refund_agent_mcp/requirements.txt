@@ -2,6 +2,7 @@ fastapi
 uvicorn
 httpx>=0.28.0
 mcp==1.29.1
+fastmcp==3.4.7
 langchain-core>=1.0.0
 langchain-openai>=0.2.0
 langchain-google-genai>=2.0.0

@@ -11,6 +11,7 @@ services:
       KONG_PLUGINS: bundled,agentdna-mcp-validation,env-key
       KONG_LUA_PACKAGE_PATH: /kong/?.lua;;
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 10m  # keep bodies in memory, so the plugins can read them
+      KONG_NGINX_HTTP_LUA_SHARED_DICT: agentdna_mcp_tools 2m  # tool descriptions from tools/list, for CBAC
       KONG_PROXY_LISTEN: 127.0.0.1:8880
       KONG_ADMIN_LISTEN: "off"
       STRIPE_AUTH: ${STRIPE_AUTH}                   # the apps' keys: only Kong has them

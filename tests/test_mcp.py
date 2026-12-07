@@ -95,6 +95,29 @@ def test_mcp_check_allows_and_says_what_to_forward(user, agent, second_agent, re
     assert recorded == []
 
 
+def test_mcp_check_gives_cbac_the_first_line_of_the_tools_description(
+    user, agent, second_agent, recorded
+):
+    descriptions = []
+
+    async def cbac(agent_id, service_id, tool, arguments, intent, description, intent_id):
+        descriptions.append(description)
+        return "allow", 1000, "hash"
+
+    body, _ = signed_tools_call(user, agent)
+    asyncio.run(mcp_check(second_agent, body, cbac))  # the gateway doesn't have it
+    asyncio.run(
+        mcp_check(second_agent, body, cbac, description="Refund a Stripe payment.\n\nArgs: ...")
+    )
+    with TestClient(create_app(second_agent, cbac)) as client:  # over HTTP, as a gateway sends it
+        client.post(
+            "/validation/v1/mcp/check",
+            json={"body": body, "description": "Refund a Stripe payment."},
+        )
+
+    assert descriptions == ["", "Refund a Stripe payment.", "Refund a Stripe payment."]
+
+
 def test_mcp_check_refusals_are_signed_and_recorded(
     user, agent, second_agent, recorded, monkeypatch
 ):

@@ -9,7 +9,12 @@
 -- run no tool (kong.ctx.shared.mcp_session_message): a GET or DELETE, or one
 -- JSON-RPC message that isn't a tools/call. A tools/call never is, signed or not.
 --
--- Before forwarding (/mcp/check):
+-- Tool descriptions, for CBAC: it learns them from the MCP server's answers to
+-- tools/list as they pass through, per Kong service, in the shared dict
+-- agentdna_mcp_tools (nginx_http_lua_shared_dict). They come from the MCP server,
+-- never from the caller. A tool not listed yet through Kong goes without one.
+--
+-- Before forwarding (/mcp/check, with the tool's description if known):
 --   yes -> forward the tools/call the service returns (the agent's, without its workflow)
 --   no  -> answer the caller with the service's status (the service already recorded it)
 --   service unreachable or broken -> refuse (fail closed)
@@ -25,6 +30,8 @@ local http = require "resty.http"
 local cjson = require "cjson.safe"
 
 local AgentDNAMCPValidation = { PRIORITY = 900, VERSION = "0.1.0" }
+
+local TOOLS = "agentdna_mcp_tools"  -- the shared dict of tool descriptions
 
 local function post(url, timeout, data)
   local client = http.new()
@@ -63,6 +70,67 @@ local function session_message(message)
     and message.method ~= "tools/call"
 end
 
+-- One JSON-RPC message, not a batch, with this method
+local function request(message, method)
+  return type(message) == "table" and message[1] == nil and message.method == method
+end
+
+-- Where this route's tools are kept: per Kong service, so two MCP servers' tools
+-- of the same name don't mix
+local function tool_key(name)
+  local service = kong.router.get_service()
+  return (service and service.id or "") .. "\n" .. name
+end
+
+-- The JSON messages in an MCP server's answer: the body itself, or each event's
+-- data in an event stream (text/event-stream)
+local function messages_in(body)
+  local message = cjson.decode(body)
+  if type(message) == "table" then
+    return { message }
+  end
+  local messages, data = {}, {}
+  for line in (body .. "\n\n"):gmatch("([^\n]*)\n") do
+    line = line:gsub("\r$", "")
+    if line == "" then  -- a blank line ends an event
+      if #data > 0 then
+        table.insert(messages, cjson.decode(table.concat(data, "\n")))
+        data = {}
+      end
+    elseif line:sub(1, 5) == "data:" then
+      table.insert(data, (line:sub(6):gsub("^ ", "")))
+    end
+  end
+  return messages
+end
+
+-- Keep the descriptions from a tools/list answer
+local function learn_descriptions(body)
+  local tools = ngx.shared[TOOLS]
+  if not tools then
+    kong.log.warn("agentdna-mcp-validation: no shared dict ", TOOLS, ", so CBAC gets no tool descriptions")
+    return
+  end
+  for _, message in ipairs(messages_in(body)) do
+    local result = type(message) == "table" and message.result
+    if type(result) == "table" and type(result.tools) == "table" then
+      for _, tool in ipairs(result.tools) do
+        if type(tool) == "table" and type(tool.name) == "string" and type(tool.description) == "string" then
+          tools:set(tool_key(tool.name), tool.description)
+        end
+      end
+    end
+  end
+end
+
+-- The tool's description, if a tools/list answer gave it
+local function description_of(name)
+  local tools = ngx.shared[TOOLS]
+  if tools and type(name) == "string" then
+    return tools:get(tool_key(name))
+  end
+end
+
 function AgentDNAMCPValidation:access(conf)
   local body, err = kong.request.get_raw_body()
   if not body then  -- bigger than nginx_http_client_body_buffer_size
@@ -72,12 +140,18 @@ function AgentDNAMCPValidation:access(conf)
   local message = cjson.decode(body)
   if not signed_tools_call(message) then
     kong.ctx.shared.mcp_session_message = session_message(message)
+    if request(message, "tools/list") then  -- read the answer for the tools' descriptions
+      kong.ctx.plugin.tools_list = true
+      kong.service.request.enable_buffering()
+      kong.service.request.clear_header("Accept-Encoding")
+    end
     return  -- not AgentDNA's: the route's own settings decide
   end
 
   local verdict = post(conf.validation_url .. "/validation/v1/mcp/check", conf.timeout, {
     body = body,
     headers = kong.request.get_headers(),  -- what the caller sent: for the credential row (server_in)
+    description = description_of(message.params.name),  -- from the MCP server's tools/list, for CBAC
   })
   if not verdict then
     return kong.response.exit(503, { error = "the AgentDNA validation service did not answer" })
@@ -94,6 +168,12 @@ function AgentDNAMCPValidation:access(conf)
 end
 
 function AgentDNAMCPValidation:response(conf)
+  if kong.ctx.plugin.tools_list then  -- passes through as it came
+    if kong.service.response.get_status() == 200 then
+      learn_descriptions(kong.service.response.get_raw_body() or "")
+    end
+    return
+  end
   if not kong.ctx.plugin.workflow then
     return
   end

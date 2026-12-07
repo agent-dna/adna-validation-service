@@ -45,7 +45,8 @@ AgentDNA's: the gateway handles them as it would without AgentDNA.
 
 1. Before forwarding, the gateway sends:
 
-    POST /validation/v1/mcp/check   {"body": "<the raw JSON-RPC request>", "headers": {<what the caller sent>}}
+    POST /validation/v1/mcp/check   {"body": "<the raw JSON-RPC request>", "headers": {<what the caller sent>},
+                                     "description": "<the tool's description>"}
 
 and gets back a yes:
 
@@ -55,6 +56,10 @@ Forward body to the MCP server (the agent's tools/call without its signed
 workflow), and keep workflow. Or a no, as on /check: answer the caller with that status.
 
     {"allowed": false, "status": 403, "reason": "...", "code": 1001}
+
+description is optional: the tool's description from the MCP server's tools/list,
+when the gateway has it. CBAC scores the call against it; without it, CBAC has
+only the tool's name.
 
 2. When the MCP server answers, whatever the answer, the gateway sends:
 
@@ -151,6 +156,7 @@ def create_app(adna_validation_service_identity, cbac_fn: CbacFn | None = None) 
                 data["body"],
                 cbac_fn,
                 data.get("headers"),
+                data.get("description") or "",
             )
         )
 
@@ -314,10 +320,13 @@ async def mcp_check(
     body: str,
     cbac_fn: CbacFn | None = None,
     headers: dict | None = None,
+    description: str = "",
 ) -> dict:
     """
     Run every check on one MCP tools/call, as check does on a REST call. The first no stops it.
     body: the JSON-RPC request the agent sent. headers: what it sent the gateway (server_in).
+    description: the tool's description, as the MCP server gave it in tools/list, if the
+    gateway has it. CBAC gets its first line, as from an AgentDNA MCP server.
     """
     opened = _tools_call(body)
     if opened is None:
@@ -361,7 +370,12 @@ async def mcp_check(
 
     # Whitelist and CBAC
     refused = await _whitelist_and_cbac(
-        adna_validation_service_identity, workflow, name, arguments or {}, cbac_fn
+        adna_validation_service_identity,
+        workflow,
+        name,
+        arguments or {},
+        cbac_fn,
+        str(description).partition("\n")[0],
     )
     if refused:
         return refused
@@ -470,8 +484,12 @@ async def _whitelist_and_cbac(
     call: str,
     arguments: dict,
     cbac_fn: CbacFn | None,
+    description: str = "",
 ) -> dict | None:
-    """The whitelist and CBAC checks, the same for a REST call and a tools/call. A refusal, or None."""
+    """
+    The whitelist and CBAC checks, the same for a REST call and a tools/call. A refusal, or None.
+    description: what's being called, for CBAC; a REST call has none.
+    """
     agent_id = workflow.get_latest_envelope().from_
 
     # Whitelist: an admin approved everyone who signed the workflow (as the MCP server checks)
@@ -505,7 +523,7 @@ async def _whitelist_and_cbac(
                 call,
                 arguments,
                 _intent(workflow),
-                "",
+                description,
                 workflow.id,
             )
         except Exception as error:
