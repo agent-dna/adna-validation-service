@@ -45,7 +45,7 @@ With `AGENTDNA_AUTH_EVIDENCE` on, the service also writes credential rows: the k
 
 A gateway in front of MCP servers calls the same pair, under `/mcp`, for a JSON-RPC `tools/call` that carries a signed workflow in `params._meta.agentdna`:
 
-1. **Before forwarding:** `POST /validation/v1/mcp/check {"body", "headers", "description"}`, with `body` the raw JSON-RPC request, and `description` (optional) the tool's description from the MCP server's `tools/list`, which CBAC scores the call against. The same checks as `/check`, plus one: the tool and arguments must be the ones the agent signed. On a yes, it returns the `tools/call` to forward (without the signed workflow). On a no, the status and reason, as on `/check`.
+1. **Before forwarding:** `POST /validation/v1/mcp/check {"body", "headers", "description"}`, with `body` the raw JSON-RPC request, and `description` (optional) the tool's description from the MCP server's `tools/list`, which CBAC scores the call against. The same checks as `/check`: GRADE, the whitelist and CBAC. On a yes, it returns the `tools/call` to forward (without the signed workflow). On a no, the status and reason, as on `/check`.
 2. **After the MCP server answers:** `POST /validation/v1/mcp/answered {"workflow", "status", "body"}`. The service signs the result, with the tool's output, onto the agent's call, where the agent's AgentDNA relay expects it, and returns the JSON-RPC answer to send back. An HTTP or JSON-RPC error is recorded and passed through.
 
 Other MCP messages (`initialize`, `tools/list`, ...) aren't AgentDNA's: the gateway passes them through. The MCP server may answer with JSON or as an event stream; `/mcp/answered` always gives JSON back.

@@ -6,7 +6,6 @@ import json
 from agentdna.error import (
     ADMIN_WHITELIST_CHECK_FAILED,
     GRADE_VERIFICATION_FAILED_HEAVY,
-    HTTP_CALL_SIGNED_FOR_ANOTHER_PATH,
     RESULT_OK,
     TOOL_EXECUTION_FAILED,
 )
@@ -131,13 +130,6 @@ def test_mcp_check_refusals_are_signed_and_recorded(
     assert (verdict["allowed"], verdict["status"], verdict["code"]) == (False, 403, 7001)
     assert recorded[-1].get_latest_envelope().payload == "cbac-hash"
 
-    # Signed for £40, sent asking for £4,000: the arguments differ from what the agent signed
-    changed, _ = signed_tools_call(
-        user, agent, sent_arguments={"payment_intent": "pi_1", "amount": 400000}
-    )
-    verdict = asyncio.run(mcp_check(second_agent, changed))
-    assert (verdict["status"], verdict["code"]) == (403, HTTP_CALL_SIGNED_FOR_ANOTHER_PATH)
-
     # Someone in the workflow not whitelisted
     monkeypatch.setattr(
         validator, "_not_whitelisted", lambda url, actor_ids: [agent.get_actor_id()]
@@ -145,7 +137,7 @@ def test_mcp_check_refusals_are_signed_and_recorded(
     verdict = asyncio.run(mcp_check(second_agent, body))
     assert verdict["code"] == ADMIN_WHITELIST_CHECK_FAILED
 
-    assert len(recorded) == 3
+    assert len(recorded) == 2
 
 
 def test_mcp_check_refuses_what_is_not_a_signed_tools_call_without_recording(
