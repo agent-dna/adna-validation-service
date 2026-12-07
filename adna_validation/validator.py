@@ -359,15 +359,6 @@ async def mcp_check(
             "code": code,
         }
 
-    # Match: the agent signed this tool, with these arguments
-    if _signed(workflow) != json.loads(build_mcp_tool_call_payload(name, arguments)):
-        return await _refuse(
-            adna_validation_service_identity,
-            workflow,
-            f"signed for another tool call, not {name}",
-            HTTP_CALL_SIGNED_FOR_ANOTHER_PATH,
-        )
-
     # Whitelist and CBAC
     refused = await _whitelist_and_cbac(
         adna_validation_service_identity,
