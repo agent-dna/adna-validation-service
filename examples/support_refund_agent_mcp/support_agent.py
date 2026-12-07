@@ -76,7 +76,7 @@ async def handle(request: Request):
 
     # 4. Open the Jira ticket with Atlassian's MCP server, through Kong. Signed; no Jira key.
     try:
-        ticket = await call_tool(
+        created = await call_tool(
             signed_request,
             "jira",
             "createJiraIssue",
@@ -88,6 +88,7 @@ async def handle(request: Request):
                 "description": f"Order #{data['order']}. Refund: {refund}",
             },
         )
+        ticket = created["data"]
     except ToolCallFailed as failed:
         ticket = {"error": failed.error}
 
