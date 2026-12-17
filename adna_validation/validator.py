@@ -13,7 +13,7 @@ and forwarding; it sends each call here first and does what the answer says.
 and gets back a yes:
 
     {"allowed": true, "method": "POST", "path": "...", "content_type": "...", "body": "...", "encoding": "",
-     "workflow": "...", "run_id": "..."}
+     "workflow": "...", "run_id": "...", "signer_did": "..."}
 
 Forward method, path, content_type and body to the app, never the request's
 own, and keep workflow (it ends in the service's signed "allowed"). If encoding is
@@ -249,7 +249,10 @@ async def check(
         "body": body,
         "encoding": encoding,
         "workflow": allowed.serialize(),
-        "run_id": workflow.get_root_envelope().run_id,  # the person's run: a gateway can fetch keys for it
+        # The person's run, and who signed its first step: a gateway sends both to IBS
+        # (/user-auth/v1/token or /check), which checks the signer is that run's person
+        "run_id": workflow.get_root_envelope().run_id,
+        "signer_did": workflow.get_root_envelope().from_,
     }
 
 
