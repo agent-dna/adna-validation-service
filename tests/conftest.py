@@ -13,7 +13,7 @@ from agentdna.types import (
     ACTOR_TYPE_USER,
 )
 
-from adna_validation import validator
+from adna_gateway import validator
 
 ONLINE_PROVENANCE_NODE = "https://chain-connector-2-dev.rubix.net"
 DUMMY_API_KEY = "31c1fd3f-5f2e-4dd1-9693-529de70c8347"

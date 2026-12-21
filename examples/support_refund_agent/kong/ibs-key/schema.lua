@@ -9,7 +9,7 @@ return {
         fields = {
           { ibs_url = { type = "string", required = true } },         -- IBS, e.g. https://user-auth-dev.agentdna.io
           { app = { type = "string", required = true } },             -- the app's name in IBS, e.g. "github"
-          { validation_url = { type = "string", required = true } },  -- the validation service, to record a refusal
+          { gateway_url = { type = "string", required = true } },  -- the ADNA gateway, to record a refusal
           -- The secrets, as "{vault://env/...}" so they never sit in kong.yml:
           -- Kong's password for IBS, and Kong's private key (EC P-256 JWK)
           { gateway_api_key = { type = "string", required = true, referenceable = true } },

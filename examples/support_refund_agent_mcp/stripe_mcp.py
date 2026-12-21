@@ -2,8 +2,8 @@
 
     python stripe_mcp.py
 
-It holds no Stripe key. Kong adds the key to each call the AgentDNA validation
-service allowed, and the tool passes it on to Stripe. A call that reaches it any
+It holds no Stripe key. Kong adds the key to each call the ADNA gateway
+allowed, and the tool passes it on to Stripe. A call that reaches it any
 other way has no key, and Stripe refuses it.
 """
 

@@ -11,7 +11,7 @@ services:
         paths: ["/mcp/stripe"]
         strip_path: true
     plugins:
-      # Stripe's key, from STRIPE_AUTH in .env, only on calls the validation service allowed
+      # Stripe's key, from STRIPE_AUTH in .env, only on calls the ADNA gateway allowed
       - name: env-key
         config:
           key: "{vault://env/stripe-auth}"
@@ -23,7 +23,7 @@ services:
         paths: ["/mcp/jira"]
         strip_path: true
     plugins:
-      # Jira's key, from JIRA_AUTH in .env, only on calls the validation service allowed,
+      # Jira's key, from JIRA_AUTH in .env, only on calls the ADNA gateway allowed,
       # and on the MCP session's own messages: Atlassian wants it from initialize on
       - name: env-key
         config:
@@ -32,6 +32,6 @@ services:
 
 # The AgentDNA checks, on every route, so no route can skip them
 plugins:
-  - name: agentdna-mcp-validation
+  - name: agentdna-mcp-gateway
     config:
-      validation_url: http://127.0.0.1:8810
+      gateway_url: http://127.0.0.1:8810

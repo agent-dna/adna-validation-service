@@ -23,10 +23,10 @@ jobs:
         run: uv sync
 
       - name: ruff format
-        run: uv run ruff format --check adna_validation tests
+        run: uv run ruff format --check adna_gateway tests
 
       - name: ruff check
-        run: uv run ruff check adna_validation tests
+        run: uv run ruff check adna_gateway tests
 
       - name: pyright
         run: uv run pyright

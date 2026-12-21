@@ -1,6 +1,6 @@
--- agentdna-mcp-validation: Kong asks the AgentDNA validation service about every
+-- agentdna-mcp-gateway: Kong asks the ADNA gateway about every
 -- MCP tools/call that carries a workflow, then does what it says. All AgentDNA work
--- happens in the validation service; this only carries the answers in and out.
+-- happens in the ADNA gateway; this only carries the answers in and out.
 -- Any other MCP message (initialize, tools/list, ...) and a tools/call with no
 -- workflow aren't AgentDNA's: they go on as they would without this plugin.
 -- A body too big to read is refused (413).
@@ -29,7 +29,7 @@
 local http = require "resty.http"
 local cjson = require "cjson.safe"
 
-local AgentDNAMCPValidation = { PRIORITY = 900, VERSION = "0.1.0" }
+local AgentDNAMCPGateway = { PRIORITY = 900, VERSION = "0.1.0" }
 
 local TOOLS = "agentdna_mcp_tools"  -- the shared dict of tool descriptions
 
@@ -108,7 +108,7 @@ end
 local function learn_descriptions(body)
   local tools = ngx.shared[TOOLS]
   if not tools then
-    kong.log.warn("agentdna-mcp-validation: no shared dict ", TOOLS, ", so CBAC gets no tool descriptions")
+    kong.log.warn("agentdna-mcp-gateway: no shared dict ", TOOLS, ", so CBAC gets no tool descriptions")
     return
   end
   for _, message in ipairs(messages_in(body)) do
@@ -131,7 +131,7 @@ local function description_of(name)
   end
 end
 
-function AgentDNAMCPValidation:access(conf)
+function AgentDNAMCPGateway:access(conf)
   local body, err = kong.request.get_raw_body()
   if not body then  -- bigger than nginx_http_client_body_buffer_size
     return kong.response.exit(413, { error = "the call is too big for the gateway: " .. (err or "") })
@@ -148,13 +148,13 @@ function AgentDNAMCPValidation:access(conf)
     return  -- not AgentDNA's: the route's own settings decide
   end
 
-  local verdict = post(conf.validation_url .. "/validation/v1/mcp/check", conf.timeout, {
+  local verdict = post(conf.gateway_url .. "/adna-gateway/v1/mcp/check", conf.timeout, {
     body = body,
     headers = kong.request.get_headers(),  -- what the caller sent: for the credential row (server_in)
     description = description_of(message.params.name),  -- from the MCP server's tools/list, for CBAC
   })
   if not verdict then
-    return kong.response.exit(503, { error = "the AgentDNA validation service did not answer" })
+    return kong.response.exit(503, { error = "the ADNA gateway did not answer" })
   end
   if verdict.allowed ~= true then
     return kong.response.exit(verdict.status, { error = verdict.reason, code = verdict.code })
@@ -167,7 +167,7 @@ function AgentDNAMCPValidation:access(conf)
   kong.service.request.set_raw_body(verdict.body)
 end
 
-function AgentDNAMCPValidation:response(conf)
+function AgentDNAMCPGateway:response(conf)
   if kong.ctx.plugin.tools_list then  -- passes through as it came
     if kong.service.response.get_status() == 200 then
       learn_descriptions(kong.service.response.get_raw_body() or "")
@@ -179,7 +179,7 @@ function AgentDNAMCPValidation:response(conf)
   end
 
   local status = kong.service.response.get_status()
-  local result, err = post(conf.validation_url .. "/validation/v1/mcp/answered", conf.timeout, {
+  local result, err = post(conf.gateway_url .. "/adna-gateway/v1/mcp/answered", conf.timeout, {
     workflow = kong.ctx.plugin.workflow,
     status = status,
     body = kong.service.response.get_raw_body() or "",
@@ -191,8 +191,8 @@ function AgentDNAMCPValidation:response(conf)
   if result and result.body then
     return kong.response.exit(status, result.body, { ["Content-Type"] = "application/json" })
   elseif not result then
-    kong.log.err("agentdna-mcp-validation: /mcp/answered failed, the answer passes through unsigned: ", err)
+    kong.log.err("agentdna-mcp-gateway: /mcp/answered failed, the answer passes through unsigned: ", err)
   end
 end
 
-return AgentDNAMCPValidation
+return AgentDNAMCPGateway

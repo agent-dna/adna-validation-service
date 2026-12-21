@@ -1,21 +1,21 @@
--- ibs-key: puts the person's own key for an app on the call, after the AgentDNA
--- validation service said yes. Runs right after agentdna-validation (900).
+-- ibs-key: puts the person's own key for an app on the call, after the ADNA
+-- gateway said yes. Runs right after agentdna-gateway (900).
 --
---   1. The validation service said yes, for a run (run_id), signed by someone (signer_did)
+--   1. The ADNA gateway said yes, for a run (run_id), signed by someone (signer_did)
 --   2. IBS /token: is the signer this run's person? Then the person's key, sealed to Kong
 --   3. Open the sealed key with Kong's private key (sealed_token.lua): this run and app only
 --   4. Put the key on the call to the app
 --
 -- IBS says no: its answer goes back to the caller unchanged (status, body and
 -- Retry-After), so an agent waiting for the person to approve the app
--- (consent_required) knows to wait and try again. The validation service records
+-- (consent_required) knows to wait and try again. The ADNA gateway records
 -- every refusal. IBS doesn't answer: the call is refused (fail closed).
 
 local http = require "resty.http"
 local cjson = require "cjson.safe"
 local sealed_token = require "kong.plugins.ibs-key.sealed_token"
 
-local IbsKey = { PRIORITY = 850, VERSION = "0.2.0" }  -- right after agentdna-validation (900)
+local IbsKey = { PRIORITY = 850, VERSION = "0.2.0" }  -- right after agentdna-gateway (900)
 
 local function post(url, timeout, data, headers)
   headers = headers or {}
@@ -30,9 +30,9 @@ local function deny_body(reason)
   return cjson.encode({ status = false, data = { decision = "deny", reason = reason } })
 end
 
--- Record the refusal with the validation service, then answer the caller
+-- Record the refusal with the ADNA gateway, then answer the caller
 local function refuse(conf, allowed, status, body, reason, retry_after)
-  local recorded = post(conf.validation_url .. "/validation/v1/answered", conf.timeout,
+  local recorded = post(conf.gateway_url .. "/adna-gateway/v1/answered", conf.timeout,
                         { workflow = allowed.workflow, status = status, reason = "IBS: " .. reason })
   if not recorded or recorded.status ~= 200 then
     kong.log.err("ibs-key: could not record the refusal: ", reason)
@@ -46,7 +46,7 @@ local function text(value)
 end
 
 function IbsKey:access(conf)
-  -- 1. Only calls the validation service said yes to. Others get no key, so the app refuses them.
+  -- 1. Only calls the ADNA gateway said yes to. Others get no key, so the app refuses them.
   local allowed = kong.ctx.shared.agentdna
   if not allowed then
     return

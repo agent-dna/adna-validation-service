@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from adna_validation import server
+from adna_gateway import server
 
 REQUIRED = """
 AGENTDNA_API_KEY=key
 PROVENANCE_LAYER_URL=https://provenance.example
 ADMIN_SERVER_URL=https://admin.example
-ADNA_VALIDATION_SERVICE_IDENTITY=Validation Service
+ADNA_GATEWAY_IDENTITY=ADNA Gateway
 """
 
 
@@ -43,7 +43,7 @@ def test_defaults(tmp_path):
         api_key="key",
         provenance_layer_url="https://provenance.example",
         admin_server_url="https://admin.example",
-        adna_validation_service_identity="Validation Service",
+        adna_gateway_identity="ADNA Gateway",
         host="127.0.0.1",
         port=8810,
         cbac_url="https://cbac-service.agentdna.io",
@@ -60,7 +60,7 @@ def test_every_setting_from_the_file(tmp_path):
         api_key="key",
         provenance_layer_url="https://provenance.example",
         admin_server_url="https://admin.example",
-        adna_validation_service_identity="Validation Service",
+        adna_gateway_identity="ADNA Gateway",
         host="0.0.0.0",
         port=9000,
         cbac_url="https://cbac.example",
@@ -70,13 +70,13 @@ def test_every_setting_from_the_file(tmp_path):
 
 def test_only_the_file_is_read_not_the_shell(tmp_path, monkeypatch):
     monkeypatch.setenv("PORT", "9999")
-    monkeypatch.setenv("ADNA_VALIDATION_SERVICE_IDENTITY", "from-the-shell")
+    monkeypatch.setenv("ADNA_GATEWAY_IDENTITY", "from-the-shell")
 
     settings = server.load_settings(env_file(tmp_path, REQUIRED))
 
-    assert (settings.port, settings.adna_validation_service_identity) == (
+    assert (settings.port, settings.adna_gateway_identity) == (
         8810,
-        "Validation Service",
+        "ADNA Gateway",
     )
 
 

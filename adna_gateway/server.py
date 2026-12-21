@@ -1,8 +1,8 @@
 """
-The validation service as a standalone server:
+The ADNA gateway as a standalone server:
 
     cp .env.sample .env        # then fill it in
-    adna-validation-service
+    adna-gateway
 
 Every setting comes from the .env file in the current directory, and only from it.
 Without the file the server does not start. .env.sample lists the settings.
@@ -22,7 +22,7 @@ REQUIRED = (
     "AGENTDNA_API_KEY",
     "PROVENANCE_LAYER_URL",
     "ADMIN_SERVER_URL",
-    "ADNA_VALIDATION_SERVICE_IDENTITY",
+    "ADNA_GATEWAY_IDENTITY",
 )
 
 
@@ -35,7 +35,7 @@ class Settings:
     api_key: str
     provenance_layer_url: str
     admin_server_url: str
-    adna_validation_service_identity: str  # the name of the service's AgentDNA identity
+    adna_gateway_identity: str  # the name of the service's AgentDNA identity
     host: str = "127.0.0.1"
     port: int = 8810
     cbac_url: str = "https://cbac-service.agentdna.io"
@@ -56,7 +56,7 @@ def load_settings(env_file: Path) -> Settings:
         api_key="",
         provenance_layer_url="",
         admin_server_url="",
-        adna_validation_service_identity="",
+        adna_gateway_identity="",
     )
 
     port = values.get("PORT") or str(defaults.port)
@@ -71,7 +71,7 @@ def load_settings(env_file: Path) -> Settings:
         api_key=values["AGENTDNA_API_KEY"],
         provenance_layer_url=values["PROVENANCE_LAYER_URL"],
         admin_server_url=values["ADMIN_SERVER_URL"],
-        adna_validation_service_identity=values["ADNA_VALIDATION_SERVICE_IDENTITY"],
+        adna_gateway_identity=values["ADNA_GATEWAY_IDENTITY"],
         host=values.get("HOST") or defaults.host,
         port=int(port),
         cbac_url=values.get("CBAC_URL") or defaults.cbac_url,
@@ -103,29 +103,29 @@ def main() -> None:
     from agentdna.core import AgentDNA
     from dotenv import load_dotenv
 
-    from adna_validation.validator import create_app
+    from adna_gateway.validator import create_app
 
     env_file = Path(ENV_FILE)
     try:
         settings = load_settings(env_file)
     except SettingsError as error:
-        raise SystemExit(f"adna-validation-service: {error}") from None
+        raise SystemExit(f"adna-gateway: {error}") from None
     load_dotenv(env_file, override=True)  # the SDK reads its own settings (AGENTDNA_AUTH_EVIDENCE)
 
-    adna_validation_service_identity = AgentDNA(
-        name=settings.adna_validation_service_identity,
+    adna_gateway_identity = AgentDNA(
+        name=settings.adna_gateway_identity,
         type="tool",
         api_key=settings.api_key,
         provenance_layer_url=settings.provenance_layer_url,
         admin_server_url=settings.admin_server_url,
     )
     app = create_app(
-        adna_validation_service_identity,
+        adna_gateway_identity,
         cbac_fn(settings.cbac_url) if settings.cbac_enabled else None,
     )
 
     print(
-        f"Validation  {settings.host}:{settings.port}  {adna_validation_service_identity.get_actor_id()}",
+        f"ADNA gateway  {settings.host}:{settings.port}  {adna_gateway_identity.get_actor_id()}",
         flush=True,
     )
     uvicorn.run(app, host=settings.host, port=settings.port)

@@ -3,7 +3,7 @@
     python payments_agent.py
 
 It holds no Stripe key. It calls the Stripe MCP server's refund tool through
-Kong, and Kong adds the key only after the AgentDNA validation service has
+Kong, and Kong adds the key only after the ADNA gateway has
 checked the call.
 """
 
