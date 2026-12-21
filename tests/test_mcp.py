@@ -1,4 +1,4 @@
-"""The validation service for MCP: what it says to a gateway on /mcp/check and /mcp/answered."""
+"""The ADNA gateway for MCP: what it says to a gateway on /mcp/check and /mcp/answered."""
 
 import asyncio
 import json
@@ -16,8 +16,8 @@ from agentdna.mcp.relay.propagation import _descends_from
 from agentdna.types import load_workflow
 from starlette.testclient import TestClient
 
-from adna_validation import validator
-from adna_validation.validator import check, create_app, mcp_answered, mcp_check
+from adna_gateway import validator
+from adna_gateway.validator import check, create_app, mcp_answered, mcp_check
 
 REFUND = {"payment_intent": "pi_1", "amount": 4000}
 
@@ -110,7 +110,7 @@ def test_mcp_check_gives_cbac_the_first_line_of_the_tools_description(
     )
     with TestClient(create_app(second_agent, cbac)) as client:  # over HTTP, as a gateway sends it
         client.post(
-            "/validation/v1/mcp/check",
+            "/adna-gateway/v1/mcp/check",
             json={"body": body, "description": "Refund a Stripe payment."},
         )
 
@@ -323,11 +323,11 @@ def test_mcp_answers_over_http(user, agent, second_agent, recorded):
     client = TestClient(create_app(second_agent))
     body, _ = signed_tools_call(user, agent)
 
-    verdict = client.post("/validation/v1/mcp/check", json={"body": body}).json()
+    verdict = client.post("/adna-gateway/v1/mcp/check", json={"body": body}).json()
     assert verdict["allowed"]
 
     result = client.post(
-        "/validation/v1/mcp/answered",
+        "/adna-gateway/v1/mcp/answered",
         json={"workflow": verdict["workflow"], "status": 200, "body": tool_result("re_1")},
     ).json()
     assert "agentdna" in json.loads(result["body"])["result"]["_meta"]

@@ -1,14 +1,14 @@
 services:
   kong:
     image: kong:3.9.1
-    # Kong shares the host's network: it reaches the validation service and the MCP
+    # Kong shares the host's network: it reaches the ADNA gateway and the MCP
     # servers on 127.0.0.1, and listens there itself. Docker Desktop (macOS, Windows):
     # turn on host networking in its settings.
     network_mode: host
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /kong/kong.yml
-      KONG_PLUGINS: bundled,agentdna-mcp-validation,env-key
+      KONG_PLUGINS: bundled,agentdna-mcp-gateway,env-key
       KONG_LUA_PACKAGE_PATH: /kong/?.lua;;
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 10m  # keep bodies in memory, so the plugins can read them
       KONG_NGINX_HTTP_LUA_SHARED_DICT: agentdna_mcp_tools 2m  # tool descriptions from tools/list, for CBAC
@@ -18,5 +18,5 @@ services:
       JIRA_AUTH: ${JIRA_AUTH}
     volumes:
       - ./kong.yml:/kong/kong.yml:ro
-      - ./agentdna-mcp-validation:/kong/kong/plugins/agentdna-mcp-validation:ro
+      - ./agentdna-mcp-gateway:/kong/kong/plugins/agentdna-mcp-gateway:ro
       - ./env-key:/kong/kong/plugins/env-key:ro

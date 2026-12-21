@@ -4,7 +4,7 @@
 
 The relay runs inside the agent's process. It signs each tools/call onto the
 request's workflow, and checks that the answer is signed onto it in turn. Kong
-checks the call with the validation service before the MCP server sees it.
+checks the call with the ADNA gateway before the MCP server sees it.
 """
 
 import json
@@ -22,7 +22,7 @@ RELAY = ProvenanceRelay({"stripe": f"{KONG_URL}/mcp/stripe", "jira": f"{KONG_URL
 
 
 class ToolCallFailed(Exception):
-    """Kong refused the call (the validation service recorded why), or the tool failed."""
+    """Kong refused the call (the ADNA gateway recorded why), or the tool failed."""
 
     def __init__(self, status: int, error):
         super().__init__(error)

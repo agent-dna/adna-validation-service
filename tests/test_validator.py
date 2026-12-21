@@ -1,4 +1,4 @@
-"""The validation service: what it says to a gateway on /check and /answered."""
+"""The ADNA gateway: what it says to a gateway on /check and /answered."""
 
 import asyncio
 import base64
@@ -19,8 +19,8 @@ from agentdna.http import (
 from agentdna.types import load_workflow
 from starlette.testclient import TestClient
 
-from adna_validation import validator
-from adna_validation.validator import answered, check, create_app
+from adna_gateway import validator
+from adna_gateway.validator import answered, check, create_app
 
 PDF = b"%PDF-1.7\n\xff\xfe\x00\x01 not text"
 
@@ -270,12 +270,12 @@ def test_validator_answers_over_http(user, agent, second_agent, recorded):
     assert client.get("/health").json() == {"status": "ok"}
 
     verdict = client.post(
-        "/validation/v1/check", json={"path": "/notes?day=mon", "body": body}
+        "/adna-gateway/v1/check", json={"path": "/notes?day=mon", "body": body}
     ).json()
     assert verdict["allowed"]
 
     result = client.post(
-        "/validation/v1/answered",
+        "/adna-gateway/v1/answered",
         json={
             "workflow": verdict["workflow"],
             "status": 200,

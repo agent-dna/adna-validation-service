@@ -4,7 +4,7 @@ services:
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /kong/kong.yml
-      KONG_PLUGINS: bundled,agentdna-validation,env-key,ibs-key
+      KONG_PLUGINS: bundled,agentdna-gateway,env-key,ibs-key
       KONG_LUA_PACKAGE_PATH: /kong/?.lua;;
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 10m  # keep bodies in memory, so the plugins can read them
       KONG_PROXY_LISTEN: 0.0.0.0:8000
@@ -15,10 +15,10 @@ services:
       GATEWAY_PRIVATE_KEY: ${GATEWAY_PRIVATE_KEY:-} # ibs-key: opens the keys IBS seals to Kong
     volumes:
       - ./kong.yml:/kong/kong.yml:ro
-      - ./agentdna-validation:/kong/kong/plugins/agentdna-validation:ro
+      - ./agentdna-gateway:/kong/kong/plugins/agentdna-gateway:ro
       - ./env-key:/kong/kong/plugins/env-key:ro
       - ./ibs-key:/kong/kong/plugins/ibs-key:ro
     extra_hosts:
-      - "host.docker.internal:host-gateway"  # reach the validation service on Linux too
+      - "host.docker.internal:host-gateway"  # reach the ADNA gateway on Linux too
     ports:
       - "127.0.0.1:8880:8000"
