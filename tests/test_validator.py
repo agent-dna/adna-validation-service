@@ -5,7 +5,7 @@ import base64
 import json
 
 from agentdna.error import (
-    ADMIN_WHITELIST_CHECK_FAILED,
+    ADMIN_SAFELIST_CHECK_FAILED,
     GRADE_VERIFICATION_FAILED_HEAVY,
     HTTP_CALL_SIGNED_FOR_ANOTHER_PATH,
     TOOL_EXECUTION_FAILED,
@@ -14,12 +14,14 @@ from agentdna.http import (
     answer_from_body,
     build_http_answer_payload,
     build_http_call_payload,
+    workflow_from_body,
     workflow_to_body,
 )
 from agentdna.types import load_workflow
 from starlette.testclient import TestClient
 
 from adna_validation import validator
+from adna_validation.services import SERVICE_KEY_HEADER
 from adna_validation.validator import answered, check, create_app
 
 PDF = b"%PDF-1.7\n\xff\xfe\x00\x01 not text"
@@ -52,19 +54,14 @@ def agent_call(user, agent, path, data):
     return json.dumps(workflow_to_body(agent.build(payload=call, previous_workflows=task)))
 
 
-def test_validator_allows_and_says_what_to_forward(user, agent, second_agent, recorded):
-    cbac_calls = []
-
-    async def cbac(*args):
-        cbac_calls.append(args)
-        return "allow", 1000, "hash"
-
+def test_validator_allows_and_says_what_to_forward(user, agent, second_agent, recorded, cbac):
     verdict = asyncio.run(
         check(
             second_agent,
             "/github/issues",
             agent_call(user, agent, "/github/issues", {"title": "x"}),
-            cbac,
+            cbac.url,
+            cbac.key,
         )
     )
 
@@ -83,44 +80,48 @@ def test_validator_allows_and_says_what_to_forward(user, agent, second_agent, re
         user.get_actor_id(),
     ]
 
-    agent_id, service_id, tool, arguments, intent, description, intent_id = cbac_calls[0]
-    assert (agent_id, service_id, tool, arguments) == (
-        agent.get_actor_id(),
-        second_agent.get_actor_id(),
-        "POST /github/issues",
-        {"title": "x"},
-    )
-    assert intent == '{"title": "Login bug"}'  # only the person's body, not their whole signed call
-    assert intent_id == step.id
+    agents_call = step.get_latest_envelope().parent_envelope[0]
+    assert agents_call.interaction_id
+    assert cbac.calls == [
+        {
+            "cbac_url": cbac.url,
+            "cbac_key": cbac.key,
+            "agent_id": agent.get_actor_id(),
+            "tool_name": "POST /github/issues",
+            "intent_id": step.id,
+            "interaction_id": agents_call.interaction_id,  # this one call
+            "user_query": '{"title": "Login bug"}',  # only the person's body, not their signed call
+            "arguments": {"title": "x"},
+            "mcp_did": second_agent.get_actor_id(),
+        }
+    ]
     assert recorded == []
 
 
 def test_validator_refusals_are_signed_and_recorded(
-    user, agent, second_agent, recorded, monkeypatch
+    user, agent, second_agent, recorded, monkeypatch, cbac
 ):
-    async def deny(*args):
-        return "deny", 7001, "cbac-hash"
-
+    cbac.answer = ("deny", 4101)
     body = agent_call(user, agent, "/github/issues", {"title": "x"})
 
-    # CBAC says no: only its hash is recorded
-    verdict = asyncio.run(check(second_agent, "/github/issues", body, deny))
-    assert (verdict["allowed"], verdict["status"], verdict["code"]) == (False, 403, 7001)
-    assert recorded[-1].get_latest_envelope().payload == "cbac-hash"
+    # CBAC says no: only its decision and code are recorded, never its message
+    verdict = asyncio.run(check(second_agent, "/github/issues", body, cbac.url, cbac.key))
+    assert (verdict["allowed"], verdict["status"], verdict["code"]) == (False, 403, 4101)
+    assert recorded[-1].get_latest_envelope().payload == "CBAC said deny (4101)"
 
     # Signed for another path
     verdict = asyncio.run(check(second_agent, "/github/repos/delete", body))
     assert verdict["code"] == HTTP_CALL_SIGNED_FOR_ANOTHER_PATH
 
-    # Someone in the workflow not whitelisted: every signer is checked, the person too
+    # Someone in the workflow not safelisted: every signer is checked, the person too
     asked = []
     monkeypatch.setattr(
         validator,
-        "_not_whitelisted",
+        "_fetch_denylist",
         lambda url, actor_ids: asked.extend(actor_ids) or [agent.get_actor_id()],
     )
     verdict = asyncio.run(check(second_agent, "/github/issues", body))
-    assert verdict["code"] == ADMIN_WHITELIST_CHECK_FAILED
+    assert verdict["code"] == ADMIN_SAFELIST_CHECK_FAILED
     assert sorted(asked) == sorted([user.get_actor_id(), agent.get_actor_id()])
 
     assert len(recorded) == 3
@@ -172,22 +173,16 @@ def test_validator_signs_the_apps_answer_on_its_own_allowed(user, agent, second_
     assert recorded == []  # a success is recorded when the person's code records the task
 
 
-def test_validator_forwards_and_signs_binary_bodies(user, agent, second_agent, recorded):
-    cbac_calls = []
-
-    async def cbac(*args):
-        cbac_calls.append(args)
-        return "allow", 1000, "hash"
-
+def test_validator_forwards_and_signs_binary_bodies(user, agent, second_agent, recorded, cbac):
     task = user.build(payload="Upload the report")
     call = build_http_call_payload(
         "POST", "/files", base64.b64encode(PDF).decode(), "application/pdf", "base64"
     )
     body = json.dumps(workflow_to_body(agent.build(payload=call, previous_workflows=task)))
 
-    verdict = asyncio.run(check(second_agent, "/files", body, cbac))
+    verdict = asyncio.run(check(second_agent, "/files", body, cbac.url, cbac.key))
     assert verdict["encoding"] == "base64" and base64.b64decode(verdict["body"]) == PDF
-    assert cbac_calls[0][3] == {"body": f"<binary, {len(PDF)} bytes>"}
+    assert cbac.calls[0]["arguments"] == {"body": f"<binary, {len(PDF)} bytes>"}
 
     # The gateway sends every app answer as base64: binary stays binary, text is signed as text
     result = asyncio.run(
@@ -257,8 +252,10 @@ def test_validator_signs_nothing_on_a_step_that_is_not_its_own_allowed(
     assert recorded == []
 
 
-def test_validator_answers_over_http(user, agent, second_agent, recorded):
-    client = TestClient(create_app(second_agent))
+def test_validator_answers_over_http(user, agent, second_agent, recorded, gateway):
+    client = TestClient(
+        create_app(second_agent, database_url=gateway.database_url), headers=gateway.headers
+    )
     body = agent_call(user, agent, "/notes?day=mon", {})
 
     assert client.get("/health").json() == {"status": "ok"}
@@ -287,13 +284,13 @@ def test_cbac_gets_plain_text_intent_as_it_is(user, agent):
         previous_workflows=task,
     )
 
-    assert validator._intent(workflow) == "Open an issue about the login bug"
+    assert validator._get_intent(workflow) == "Open an issue about the login bug"
 
 
 # Credential rows
 
 
-def test_the_validator_writes_server_in_and_server_out_under_the_agents_call(
+def test_the_validator_writes_both_rows_as_server_out_under_the_agents_call(
     user, agent, second_agent, recorded, evidence_rows
 ):
     body = agent_call(user, agent, "/github/issues", {})
@@ -316,22 +313,24 @@ def test_the_validator_writes_server_in_and_server_out_under_the_agents_call(
     the_agents_call = (
         load_workflow(json.loads(verdict["workflow"])).get_latest_envelope().parent_envelope[0]
     )
-    server_in, server_out = evidence_rows()
-    assert (server_in["source"], server_in["request_id"]) == (
-        "server_in",
-        the_agents_call.signature,
-    )
-    assert (server_in["auth_method"], server_in["auth_status"]) == (
-        "none",
-        "unknown",
-    )  # the service doesn't judge keys
-    assert (server_out["source"], server_out["request_id"]) == (
+    check_row, answer_row = evidence_rows()
+    assert (check_row["source"], check_row["request_id"]) == (
         "server_out",
         the_agents_call.signature,
     )
-    assert (server_out["destination"], server_out["auth_status"]) == (app, "accepted")
-    assert server_out["credential_id"] and "the-app-key" not in json.dumps(
-        server_out
+    assert (check_row["auth_method"], check_row["auth_status"]) == (
+        "none",
+        "unknown",
+    )  # the service doesn't judge keys
+    assert [c["check_type"] for c in check_row["checks"]] == ["grade", "safelist", "cbac"]
+    assert (answer_row["source"], answer_row["request_id"]) == (
+        "server_out",
+        the_agents_call.signature,
+    )
+    assert (answer_row["destination"], answer_row["auth_status"]) == (app, "accepted")
+    assert answer_row["checks"] is None and answer_row["res_info"] is None
+    assert answer_row["credential_id"] and "the-app-key" not in json.dumps(
+        answer_row
     )  # a fingerprint, never the key
 
 
@@ -342,7 +341,7 @@ def test_the_app_refusing_the_key_shows_rejected_and_no_headers_means_no_rows(
 
     verdict = asyncio.run(
         check(second_agent, "/github/issues", body)
-    )  # no headers given: no server_in row
+    )  # no headers given: no row from the check
     asyncio.run(
         answered(
             second_agent,
@@ -373,3 +372,53 @@ def test_the_gateway_stopping_a_call_after_the_yes_records_its_reason(
     )
 
     assert recorded[0].get_latest_envelope().payload == "IBS: GitHub not allowed for this run"
+
+
+def test_validator_records_the_credential_row_once_done_with_what_each_check_found(
+    user, agent, second_agent, recorded, check_rows, cbac
+):
+    body = agent_call(user, agent, "/github/issues", {"title": "x"})
+    forged = body.replace("Login bug", "Delete the repo")
+    key = {"Authorization": "Bearer the-agents-key"}
+    asyncio.run(check(second_agent, "/github/issues", body, cbac.url, cbac.key, key))
+    another_path = asyncio.run(
+        check(second_agent, "/github/repos/delete", body, cbac.url, cbac.key, key)
+    )
+    not_genuine = asyncio.run(
+        check(second_agent, "/github/issues", forged, cbac.url, cbac.key, key)
+    )
+    asyncio.run(
+        check(second_agent, "/github/issues", '{"title": "x"}', cbac.url, cbac.key, key)
+    )  # unsigned
+
+    intent_id = workflow_from_body(body)[0].id
+    assert [row["intent_id"] for row in check_rows] == [intent_id] * 3
+    skipped = [("safelist", "skipped", ""), ("cbac", "skipped", "")]
+    assert [row["checks"] for row in check_rows] == [  # in the order they ran
+        [("grade", "passed", ""), ("safelist", "passed", ""), ("cbac", "passed", "")],
+        # signed for another path: a GRADE failure, with its reason
+        [("grade", "failed", another_path["reason"]), *skipped],
+        [("grade", "failed", not_genuine["reason"]), *skipped],
+    ]  # nothing for the unsigned body: no step to file it under
+
+
+def test_check_answers_only_a_registered_gateway_and_records_which_one_asked(
+    user, agent, second_agent, recorded, gateway, check_rows
+):
+    client = TestClient(create_app(second_agent, database_url=gateway.database_url))
+    call = {
+        "path": "/notes?day=mon",
+        "body": agent_call(user, agent, "/notes?day=mon", {}),
+        "headers": {"Authorization": "Bearer the-agents-key"},
+    }
+
+    for headers in ({}, {SERVICE_KEY_HEADER: "not-registered"}):
+        answer = client.post("/validation/v1/check", json=call, headers=headers)
+        assert answer.status_code == 401
+        assert SERVICE_KEY_HEADER in answer.json()["error"]
+    assert recorded == [] and check_rows == []  # nothing checked, signed or recorded
+
+    assert client.post("/validation/v1/check", json=call, headers=gateway.headers).json()["allowed"]
+    assert [row["res_info"] for row in check_rows] == [
+        {"name": "Support Kong", "key_hash": gateway.key_hash}
+    ]

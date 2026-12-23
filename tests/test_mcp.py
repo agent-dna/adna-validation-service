@@ -4,7 +4,7 @@ import asyncio
 import json
 
 from agentdna.error import (
-    ADMIN_WHITELIST_CHECK_FAILED,
+    ADMIN_SAFELIST_CHECK_FAILED,
     GRADE_VERIFICATION_FAILED_HEAVY,
     RESULT_OK,
     TOOL_EXECUTION_FAILED,
@@ -17,6 +17,7 @@ from agentdna.types import load_workflow
 from starlette.testclient import TestClient
 
 from adna_validation import validator
+from adna_validation.services import SERVICE_KEY_HEADER
 from adna_validation.validator import check, create_app, mcp_answered, mcp_check
 
 REFUND = {"payment_intent": "pi_1", "amount": 4000}
@@ -59,15 +60,9 @@ def tool_result(text, is_error=False):
     )
 
 
-def test_mcp_check_allows_and_says_what_to_forward(user, agent, second_agent, recorded):
-    cbac_calls = []
-
-    async def cbac(*args):
-        cbac_calls.append(args)
-        return "allow", 1000, "hash"
-
+def test_mcp_check_allows_and_says_what_to_forward(user, agent, second_agent, recorded, cbac):
     body, call = signed_tools_call(user, agent)
-    verdict = asyncio.run(mcp_check(second_agent, body, cbac))
+    verdict = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key))
 
     assert verdict["allowed"]
     forwarded = json.loads(verdict["body"])
@@ -82,60 +77,55 @@ def test_mcp_check_allows_and_says_what_to_forward(user, agent, second_agent, re
     assert allowed.get_latest_envelope().parent_envelope[0].hash == call.get_latest_envelope().hash
     assert verdict["run_id"] == call.get_root_envelope().run_id
 
-    agent_id, service_id, tool, arguments, intent, description, intent_id = cbac_calls[0]
-    assert (agent_id, service_id, tool, arguments, intent, intent_id) == (
-        agent.get_actor_id(),
-        second_agent.get_actor_id(),
-        "refund",
-        REFUND,
-        '{"order": "4821"}',  # only the person's body, as on /check
-        call.id,
-    )
+    assert call.get_latest_envelope().interaction_id
+    assert cbac.calls == [
+        {
+            "cbac_url": cbac.url,
+            "cbac_key": cbac.key,
+            "agent_id": agent.get_actor_id(),
+            "tool_name": "refund",
+            "intent_id": call.id,
+            "interaction_id": call.get_latest_envelope().interaction_id,  # this one call
+            "user_query": '{"order": "4821"}',  # only the person's body, as on /check
+            "arguments": REFUND,
+            "mcp_did": second_agent.get_actor_id(),
+        }
+    ]
     assert recorded == []
 
 
-def test_mcp_check_gives_cbac_the_first_line_of_the_tools_description(
-    user, agent, second_agent, recorded
+def test_mcp_check_accepts_a_tools_description_but_does_not_send_it_to_cbac(
+    user, agent, second_agent, recorded, gateway, cbac
 ):
-    descriptions = []
-
-    async def cbac(agent_id, service_id, tool, arguments, intent, description, intent_id):
-        descriptions.append(description)
-        return "allow", 1000, "hash"
-
     body, _ = signed_tools_call(user, agent)
-    asyncio.run(mcp_check(second_agent, body, cbac))  # the gateway doesn't have it
-    asyncio.run(
-        mcp_check(second_agent, body, cbac, description="Refund a Stripe payment.\n\nArgs: ...")
+    app = create_app(
+        second_agent, database_url=gateway.database_url, cbac_url=cbac.url, cbac_key=cbac.key
     )
-    with TestClient(create_app(second_agent, cbac)) as client:  # over HTTP, as a gateway sends it
-        client.post(
+    with TestClient(app, headers=gateway.headers) as client:  # as a gateway that has it sends it
+        verdict = client.post(
             "/validation/v1/mcp/check",
             json={"body": body, "description": "Refund a Stripe payment."},
-        )
+        ).json()
 
-    assert descriptions == ["", "Refund a Stripe payment.", "Refund a Stripe payment."]
+    assert verdict["allowed"]
+    assert "description" not in cbac.calls[0]
 
 
 def test_mcp_check_refusals_are_signed_and_recorded(
-    user, agent, second_agent, recorded, monkeypatch
+    user, agent, second_agent, recorded, monkeypatch, cbac
 ):
-    async def deny(*args):
-        return "deny", 7001, "cbac-hash"
-
+    cbac.answer = ("deny", 4101)
     body, _ = signed_tools_call(user, agent)
 
-    # CBAC says no: only its hash is recorded
-    verdict = asyncio.run(mcp_check(second_agent, body, deny))
-    assert (verdict["allowed"], verdict["status"], verdict["code"]) == (False, 403, 7001)
-    assert recorded[-1].get_latest_envelope().payload == "cbac-hash"
+    # CBAC says no: only its decision and code are recorded, never its message
+    verdict = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key))
+    assert (verdict["allowed"], verdict["status"], verdict["code"]) == (False, 403, 4101)
+    assert recorded[-1].get_latest_envelope().payload == "CBAC said deny (4101)"
 
-    # Someone in the workflow not whitelisted
-    monkeypatch.setattr(
-        validator, "_not_whitelisted", lambda url, actor_ids: [agent.get_actor_id()]
-    )
+    # Someone in the workflow not safelisted
+    monkeypatch.setattr(validator, "_fetch_denylist", lambda url, actor_ids: [agent.get_actor_id()])
     verdict = asyncio.run(mcp_check(second_agent, body))
-    assert verdict["code"] == ADMIN_WHITELIST_CHECK_FAILED
+    assert verdict["code"] == ADMIN_SAFELIST_CHECK_FAILED
 
     assert len(recorded) == 2
 
@@ -319,8 +309,10 @@ def test_mcp_answered_signs_nothing_on_a_step_that_is_not_its_own_allowed_for_a_
     assert recorded == []
 
 
-def test_mcp_answers_over_http(user, agent, second_agent, recorded):
-    client = TestClient(create_app(second_agent))
+def test_mcp_answers_over_http(user, agent, second_agent, recorded, gateway):
+    client = TestClient(
+        create_app(second_agent, database_url=gateway.database_url), headers=gateway.headers
+    )
     body, _ = signed_tools_call(user, agent)
 
     verdict = client.post("/validation/v1/mcp/check", json={"body": body}).json()
@@ -333,7 +325,7 @@ def test_mcp_answers_over_http(user, agent, second_agent, recorded):
     assert "agentdna" in json.loads(result["body"])["result"]["_meta"]
 
 
-def test_mcp_writes_server_in_and_server_out_under_the_agents_call(
+def test_mcp_writes_both_rows_as_server_out_under_the_agents_call(
     user, agent, second_agent, recorded, evidence_rows
 ):
     body, call = signed_tools_call(user, agent)
@@ -350,9 +342,92 @@ def test_mcp_writes_server_in_and_server_out_under_the_agents_call(
         )
     )
 
-    server_in, server_out = evidence_rows()
+    check_row, answer_row = evidence_rows()
     the_agents_call = call.get_latest_envelope().signature
-    assert (server_in["source"], server_in["request_id"]) == ("server_in", the_agents_call)
-    assert (server_out["source"], server_out["request_id"]) == ("server_out", the_agents_call)
-    assert (server_out["destination"], server_out["auth_status"]) == (stripe, "accepted")
-    assert "the-stripe-key" not in json.dumps(server_out)
+    assert (check_row["source"], check_row["request_id"]) == ("server_out", the_agents_call)
+    assert [c["check_type"] for c in check_row["checks"]] == ["grade", "safelist", "cbac"]
+    assert (answer_row["source"], answer_row["request_id"]) == ("server_out", the_agents_call)
+    assert (answer_row["destination"], answer_row["auth_status"]) == (stripe, "accepted")
+    assert answer_row["checks"] is None and answer_row["res_info"] is None
+    assert "the-stripe-key" not in json.dumps(answer_row)
+
+
+def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_found(
+    user, agent, second_agent, recorded, check_rows, monkeypatch, cbac
+):
+    body, _ = signed_tools_call(user, agent)
+    forged = body.replace("4821", "9999")
+    key = {"Authorization": "Bearer the-agents-key"}
+
+    def failed(check_type, answer):  # its message is the reason the gateway was given
+        return (check_type, "failed", answer["reason"])
+
+    grade, safelist, cbac = (
+        ("grade", "passed", ""),
+        ("safelist", "passed", ""),
+        ("cbac", "passed", ""),
+    )
+
+    asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
+    asyncio.run(mcp_check(second_agent, body, None, "", key))  # CBAC off
+    cbac.answer = ("deny", 4101)
+    denied = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
+    cbac.error = RuntimeError("CBAC is down")
+    cbac_down = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
+    cbac.answer, cbac.error = ("allow", 4301), None
+    not_genuine = asyncio.run(mcp_check(second_agent, forged, cbac.url, cbac.key, key))
+    monkeypatch.setattr(validator, "_fetch_denylist", lambda url, actor_ids: [agent.get_actor_id()])
+    not_safelisted = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
+
+    def admin_down(url, actor_ids):
+        raise ConnectionError("admin server down")
+
+    monkeypatch.setattr(validator, "_fetch_denylist", admin_down)
+    safelist_down = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
+
+    intent_id = validator._parse_tools_call(body)[1].id
+    assert [row["intent_id"] for row in check_rows] == [intent_id] * 7
+    assert [row["checks"] for row in check_rows] == [  # in the order they ran
+        [grade, safelist, cbac],
+        [grade, safelist, ("cbac", "disabled", "")],  # CBAC off
+        [grade, safelist, failed("cbac", denied)],
+        [
+            grade,
+            safelist,
+            failed("cbac", cbac_down),
+        ],  # couldn't run: failed, and the reason says so
+        [failed("grade", not_genuine), ("safelist", "skipped", ""), ("cbac", "skipped", "")],
+        [grade, failed("safelist", not_safelisted), ("cbac", "skipped", "")],
+        [grade, failed("safelist", safelist_down), ("cbac", "skipped", "")],
+    ]
+
+
+def test_mcp_check_records_no_credential_row_without_headers_or_a_signed_call(
+    user, agent, second_agent, recorded, check_rows
+):
+    body, _ = signed_tools_call(user, agent)
+    tools_list = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+
+    asyncio.run(mcp_check(second_agent, body))  # the gateway sent no headers
+    asyncio.run(mcp_check(second_agent, tools_list, headers={}))  # nothing signed to file it under
+
+    assert check_rows == []
+
+
+def test_mcp_check_answers_only_a_registered_gateway_and_records_which_one_asked(
+    user, agent, second_agent, recorded, gateway, check_rows
+):
+    client = TestClient(create_app(second_agent, database_url=gateway.database_url))
+    body, _ = signed_tools_call(user, agent)
+    call = {"body": body, "headers": {"Authorization": "Bearer the-agents-key"}}
+
+    for headers in ({}, {SERVICE_KEY_HEADER: "not-registered"}):
+        answer = client.post("/validation/v1/mcp/check", json=call, headers=headers)
+        assert answer.status_code == 401
+    assert recorded == [] and check_rows == []  # nothing checked, signed or recorded
+
+    verdict = client.post("/validation/v1/mcp/check", json=call, headers=gateway.headers).json()
+    assert verdict["allowed"]
+    assert [row["res_info"] for row in check_rows] == [
+        {"name": "Support Kong", "key_hash": gateway.key_hash}
+    ]
