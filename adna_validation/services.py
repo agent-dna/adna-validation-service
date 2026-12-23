@@ -8,6 +8,10 @@ A gateway sends its key on /check and /mcp/check, in the X-ADNA-Gateway-Key head
 The service hashes it and looks the gateway up by the hash: its name and the hash
 go on the credential row, as res_info. A missing or unregistered key is refused.
 
+A gateway that is sent sealed credentials also has a public key registered, the
+key those credentials are sealed to, by its kid (db/services.py). Never its
+private key.
+
 scripts/register_service.py adds a gateway.
 """
 

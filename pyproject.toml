@@ -20,6 +20,7 @@ authors = [
 dependencies = [
   # Signed HTTP calls: agentdna PR #83. Pinned to its branch until it is released.
   "agent-dna>=0.7.0",
+  "joserfc>=1.7.5",  # scripts/register_service.py: reads or makes the gateway's key pair
   "psycopg[binary]>=3.2",
   "python-dotenv>=1.0.0",
   "requests>=2.0.0",
@@ -35,7 +36,6 @@ Repository = "https://github.com/agent-dna/adna-validation-service"
 
 [dependency-groups]
 dev = [
-  "joserfc>=1.7.5",  # tests/test_ibs_key.py: the Kong plugin's sealed keys (Kong gets it from kong/Dockerfile)
   "pyright>=1.1.411",
   "pytest>=8.0.0",
   "ruff==0.16.0",
@@ -59,7 +59,7 @@ reportAttributeAccessIssue = "none"
 pythonVersion = "3.10"
 venvPath = "."
 venv = ".venv"
-include = ["adna_validation"]
+include = ["adna_validation", "scripts"]
 exclude = ["examples", ".venv", "**/__pycache__"]
 
 [tool.uv.sources]
