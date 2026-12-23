@@ -18,6 +18,8 @@ Agents sign their calls with [AgentDNA](https://github.com/agent-dna/agentdna)'s
 ```sh
 pip install git+https://github.com/agent-dna/adna-validation-service
 cp .env.sample .env                # then fill it in
+docker compose up -d               # Postgres, for local development
+python scripts/register_service.py "Support Kong"   # once per gateway: prints its key
 adna-validation-service
 ```
 
@@ -25,27 +27,33 @@ Every setting comes from the `.env` file in the current directory, and only from
 
 | Setting | |
 |---|---|
-| `AGENTDNA_API_KEY`, `PROVENANCE_LAYER_URL`, `ADMIN_SERVER_URL` | Required. |
+| `AGENTDNA_API_KEY`, `PROVENANCE_LAYER_URL` | Required. |
 | `ADNA_VALIDATION_SERVICE_IDENTITY` | Required. The name of the service's AgentDNA identity. |
+| `DATABASE_URL` | Required. Postgres, with the registered gateways. [docker-compose.yml](docker-compose.yml) runs one locally. |
 | `HOST`, `PORT` | Where the server listens. Default `127.0.0.1`, `8810`. |
-| `CBAC_URL`, `CBAC_ENABLED` | The CBAC service, and whether to ask it. Default `https://cbac-service.agentdna.io`, `true`. |
+| `CBAC_URL`, `CBAC_ENABLED` | The CBAC service, and whether to ask it (`POST /cbac/v2/authorize`). Default `https://cbac-service.agentdna.io`, `true`. |
+| `CBAC_KEY` | Required while CBAC is on. Sent to CBAC as `X-CBAC-Key`. |
 
-At start the server prints its AgentDNA ID: whitelist it on the admin server. Run it next to the gateway, reachable only by it.
+At start the server prints its AgentDNA ID: safelist it on the admin server. Run it next to the gateway, reachable only by it.
+
+### Registering gateways
+
+Each gateway (an API or MCP gateway or server) is registered once: `python scripts/register_service.py <name>` (from a clone of this repository) makes a new key, stores only its SHA3-256 in the `services` table (`name`, `key_hash`; created if missing), and prints the key once. The gateway sends it on every `/check` and `/mcp/check`, in the `X-ADNA-Gateway-Key` header. Without a registered key the service answers 401, and checks nothing. The gateway's name and key hash go on the credential row, as `res_info`.
 
 ## What the gateway calls
 
-1. **Before forwarding:** `POST /validation/v1/check {"path", "body", "headers"}`. The service runs the whitelist (everyone who signed the workflow), GRADE and CBAC checks. On a yes, it returns the plain call to forward (`method`, `path`, `content_type`, `body`) and the person's `run_id`, so the gateway can fetch their key for the app. On a no, it returns the status and reason, and the refusal is recorded.
+1. **Before forwarding:** `POST /validation/v1/check {"path", "body", "headers"}`. The service runs the safelist (everyone who signed the workflow), GRADE and CBAC checks. On a yes, it returns the plain call to forward (`method`, `path`, `content_type`, `body`) and the person's `run_id`, so the gateway can fetch their key for the app. On a no, it returns the status and reason, and the refusal is recorded.
 2. **After the app answers:** `POST /validation/v1/answered {"workflow", "status", "content_type", "body"}`. The service signs the app's answer, or records the error. The gateway sends back what it returns.
 
 Calls without a workflow aren't AgentDNA's: the gateway handles them as it would without AgentDNA. If the service can't be reached, calls with a workflow are refused. The full request and answer formats are in [adna_validation/validator.py](adna_validation/validator.py). `GET /health` answers `{"status": "ok"}` while the service is up.
 
-With `AGENTDNA_AUTH_EVIDENCE` on, the service also writes credential rows: the key that reached the gateway (`server_in`), and the key the gateway sent to the app (`server_out`).
+With `AGENTDNA_AUTH_EVIDENCE` on, the service also writes credential rows, both as `server_out`: on `/check` and `/mcp/check`, the key that reached the gateway, with what each check found (`checks`) and which registered gateway asked (`res_info`); on `/answered` and `/mcp/answered`, the key the gateway sent to the app.
 
 ### MCP gateways
 
 A gateway in front of MCP servers calls the same pair, under `/mcp`, for a JSON-RPC `tools/call` that carries a signed workflow in `params._meta.agentdna`:
 
-1. **Before forwarding:** `POST /validation/v1/mcp/check {"body", "headers", "description"}`, with `body` the raw JSON-RPC request, and `description` (optional) the tool's description from the MCP server's `tools/list`, which CBAC scores the call against. The same checks as `/check`: GRADE, the whitelist and CBAC. On a yes, it returns the `tools/call` to forward (without the signed workflow). On a no, the status and reason, as on `/check`.
+1. **Before forwarding:** `POST /validation/v1/mcp/check {"body", "headers", "description"}`, with `body` the raw JSON-RPC request, and `description` (optional) accepted but unused: CBAC takes tool descriptions from its own policies. The same checks as `/check`: GRADE, the safelist and CBAC. On a yes, it returns the `tools/call` to forward (without the signed workflow). On a no, the status and reason, as on `/check`.
 2. **After the MCP server answers:** `POST /validation/v1/mcp/answered {"workflow", "status", "body"}`. The service signs the result, with the tool's output, onto the agent's call, where the agent's AgentDNA relay expects it, and returns the JSON-RPC answer to send back. An HTTP or JSON-RPC error is recorded and passed through.
 
 Other MCP messages (`initialize`, `tools/list`, ...) aren't AgentDNA's: the gateway passes them through. The MCP server may answer with JSON or as an event stream; `/mcp/answered` always gives JSON back.

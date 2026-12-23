@@ -3,7 +3,14 @@ The validation service: the AgentDNA checks for a gateway that can't run them it
 (Azure APIM, Apigee, AWS API Gateway, Kong, Envoy). The gateway keeps routing
 and forwarding; it sends each call here first and does what the answer says.
 
-    app = create_app(adna_validation_service_identity, cbac_fn)        # run with any ASGI server, e.g. uvicorn
+    app = create_app(adna_validation_service_identity, database_url=database_url,
+                     cbac_url=cbac_url, cbac_key=cbac_key)   # run with any ASGI server, e.g. uvicorn
+
+cbac_url None turns CBAC off.
+
+Every gateway is registered (scripts/register_service.py) and sends its key on /check and
+/mcp/check, in the X-ADNA-Gateway-Key header. Without a registered key the answer is
+401 {"error": "..."}, and nothing is checked, signed or recorded.
 
 1. Before forwarding, the gateway sends:
 
@@ -57,9 +64,8 @@ workflow), and keep workflow. Or a no, as on /check: answer the caller with that
 
     {"allowed": false, "status": 403, "reason": "...", "code": 1001}
 
-description is optional: the tool's description from the MCP server's tools/list,
-when the gateway has it. CBAC scores the call against it; without it, CBAC has
-only the tool's name.
+description is optional, and unused: CBAC takes tool descriptions from its own
+policies. It is still accepted, so gateways that send it keep working.
 
 2. When the MCP server answers, whatever the answer, the gateway sends:
 
@@ -84,11 +90,22 @@ from dataclasses import replace
 from urllib.parse import urljoin
 
 import requests
+from agentdna.auth.evidence import (
+    CHECK_CBAC,
+    CHECK_DISABLED,
+    CHECK_FAILED,
+    CHECK_GRADE,
+    CHECK_PASSED,
+    CHECK_SAFELIST,
+    CHECK_SKIPPED,
+    Check,
+    ResInfo,
+)
 from agentdna.auth.httpobserver import SOURCE_SERVER_OUT, record_call
 from agentdna.core import AgentDNA
 from agentdna.error import (
-    ADMIN_WHITELIST_CHECK_FAILED,
-    ADMIN_WHITELIST_CHECK_SERVER_ERROR,
+    ADMIN_SAFELIST_CHECK_FAILED,
+    ADMIN_SAFELIST_CHECK_SERVER_ERROR,
     MIDDLEWARE_EXECUTION_FAILED,
     RESULT_OK,
     TOOL_EXECUTION_FAILED,
@@ -104,29 +121,57 @@ from agentdna.http import (
     workflow_to_body,
 )
 from agentdna.mcp.metadata import AGENTDNA_META_KEY, workflow_from_metadata, workflow_to_metadata
-from agentdna.mcp.server.observer import SOURCE_SERVER_IN
-from agentdna.mcp.server.types import CbacFn
 from agentdna.types import VERIFY_HEAVY, VERIFY_LIGHT, IntentWorkflow, load_workflow
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from adna_validation import cbac
+from adna_validation.services import SERVICE_KEY_HEADER, find_service
+
 API_PREFIX = "/validation/v1"
 
 
-def create_app(adna_validation_service_identity, cbac_fn: CbacFn | None = None) -> Starlette:
-    """The validation service. adna_validation_service_identity is the service's own AgentDNA identity."""
+def _skipped_checks() -> dict[str, Check]:
+    """
+    Every check, in the order they run, each skipped until it runs. When one fails,
+    the rest stay skipped. Recorded on the credential row once the checks are done.
+    """
+    return {
+        CHECK_GRADE: Check(CHECK_GRADE, CHECK_SKIPPED),
+        CHECK_SAFELIST: Check(CHECK_SAFELIST, CHECK_SKIPPED),
+        CHECK_CBAC: Check(CHECK_CBAC, CHECK_SKIPPED),
+    }
+
+
+def create_app(
+    adna_validation_service_identity,
+    *,
+    database_url: str,
+    cbac_url: str | None = None,
+    cbac_key: str = "",
+) -> Starlette:
+    """
+    The validation service. adna_validation_service_identity is the service's own AgentDNA
+    identity. database_url: Postgres, with the registered gateways. cbac_url and cbac_key:
+    the CBAC service (cbac.py), or cbac_url None for CBAC off.
+    """
 
     async def check_endpoint(request: Request) -> JSONResponse:
+        res_info = await find_service(database_url, request.headers.get(SERVICE_KEY_HEADER))
+        if res_info is None:
+            return _unauthorized_response()
         data = await request.json()
         return JSONResponse(
             await check(
                 adna_validation_service_identity,
                 data["path"],
                 data["body"],
-                cbac_fn,
+                cbac_url,
+                cbac_key,
                 data.get("headers"),
+                res_info,
             )
         )
 
@@ -147,14 +192,18 @@ def create_app(adna_validation_service_identity, cbac_fn: CbacFn | None = None) 
         )
 
     async def mcp_check_endpoint(request: Request) -> JSONResponse:
+        res_info = await find_service(database_url, request.headers.get(SERVICE_KEY_HEADER))
+        if res_info is None:
+            return _unauthorized_response()
         data = await request.json()
         return JSONResponse(
             await mcp_check(
                 adna_validation_service_identity,
                 data["body"],
-                cbac_fn,
+                cbac_url,
+                cbac_key,
                 data.get("headers"),
-                data.get("description") or "",
+                res_info,
             )
         )
 
@@ -190,67 +239,76 @@ async def check(
     adna_validation_service_identity: AgentDNA,
     path: str,
     body: str,
-    cbac_fn: CbacFn | None = None,
+    cbac_url: str | None = None,
+    cbac_key: str = "",
     headers: dict | None = None,
+    res_info: ResInfo | None = None,
 ) -> dict:
     """
-    Run every check on one call. The first no stops it.
-    headers: what the caller sent the gateway, for the credential row (server_in).
+    Run every check on one call. The first no stops it. cbac_url None: CBAC is off.
+    headers: what the caller sent the gateway, for the credential row (server_out),
+    recorded once the checks are done, with what each one found.
+    res_info: the registered gateway that asked, for the same row.
     """
-
-    # Credential row: which key arrived with this call. The service doesn't judge
-    # the key, so its status is unknown, as at an MCP server.
-    opened = workflow_from_body(body)
-    if opened and headers is not None:
-        await asyncio.to_thread(
-            record_call,
-            adna_validation_service_identity,
-            opened[0].get_latest_envelope(),
-            SOURCE_SERVER_IN,
-            headers,
-            adna_validation_service_identity.get_actor_id(),
-        )
-
-    # Open, GRADE (every signature, back to the person), match (signed for this path?).
-    # SignedRequest signs and records its own refusals (a forged workflow only logged).
+    opened = workflow_from_body(body)  # to file the credential row under the agent's step
+    checks = _skipped_checks()
     try:
-        signed_request = await asyncio.to_thread(
-            SignedRequest, adna_validation_service_identity, body, path, VERIFY_HEAVY
+        # Open, GRADE (every signature, back to the person), match (signed for this path?).
+        # SignedRequest signs and records its own refusals (a forged workflow only logged).
+        try:
+            signed_request = await asyncio.to_thread(
+                SignedRequest, adna_validation_service_identity, body, path, VERIFY_HEAVY
+            )
+        except RequestRefused as refused:
+            if refused.code:  # 0: no signed call at all, so no check ran
+                # forged, or signed for another path
+                checks[CHECK_GRADE] = Check(CHECK_GRADE, CHECK_FAILED, refused.reason)
+            status = 400 if refused.code == 0 else 403
+            return {
+                "allowed": False,
+                "status": status,
+                "reason": refused.reason,
+                "code": refused.code,
+            }
+        checks[CHECK_GRADE] = Check(CHECK_GRADE, CHECK_PASSED)
+
+        workflow = signed_request.workflow
+
+        # Safelist and CBAC
+        refused = await _run_safelist_and_cbac(
+            adna_validation_service_identity,
+            workflow,
+            f"{signed_request.method} {signed_request.path}",
+            _get_cbac_arguments(signed_request.body),
+            cbac_url,
+            cbac_key,
+            checks,
         )
-    except RequestRefused as refused:
-        status = 400 if refused.code == 0 else 403  # 0: no signed call at all
-        return {"allowed": False, "status": status, "reason": refused.reason, "code": refused.code}
+        if refused:
+            return refused
 
-    workflow = signed_request.workflow
-
-    # Whitelist and CBAC
-    refused = await _whitelist_and_cbac(
-        adna_validation_service_identity,
-        workflow,
-        f"{signed_request.method} {signed_request.path}",
-        _arguments(signed_request.body),
-        cbac_fn,
-    )
-    if refused:
-        return refused
-
-    # Yes: sign it, and say exactly what to forward
-    allowed = await asyncio.to_thread(
-        adna_validation_service_identity.build,
-        payload=json.dumps({"allowed": f"{signed_request.method} {signed_request.path}"}),
-        previous_workflows=workflow,
-    )
-    body, encoding = body_to_text(signed_request.body)
-    return {
-        "allowed": True,
-        "method": signed_request.method,
-        "path": signed_request.path,
-        "content_type": signed_request.content_type,
-        "body": body,
-        "encoding": encoding,
-        "workflow": allowed.serialize(),
-        "run_id": workflow.get_root_envelope().run_id,  # the person's run: a gateway can fetch keys for it
-    }
+        # Yes: sign it, and say exactly what to forward
+        allowed = await asyncio.to_thread(
+            adna_validation_service_identity.build,
+            payload=json.dumps({"allowed": f"{signed_request.method} {signed_request.path}"}),
+            previous_workflows=workflow,
+        )
+        body, encoding = body_to_text(signed_request.body)
+        return {
+            "allowed": True,
+            "method": signed_request.method,
+            "path": signed_request.path,
+            "content_type": signed_request.content_type,
+            "body": body,
+            "encoding": encoding,
+            "workflow": allowed.serialize(),
+            "run_id": workflow.get_root_envelope().run_id,  # the person's run: a gateway can fetch keys for it
+        }
+    finally:
+        if opened and headers is not None:
+            await _record_auth_evidence(
+                adna_validation_service_identity, opened[0], headers, checks, res_info
+            )
 
 
 async def answered(
@@ -275,7 +333,7 @@ async def answered(
     itself stopped it after the service's yes (no key for the app, say).
     encoding: "base64" if the gateway sent the body base64-encoded.
     """
-    allowed = await _genuine_allowed(adna_validation_service_identity, workflow)
+    allowed = await _verify_allowed(adna_validation_service_identity, workflow)
     if allowed is None:
         return {"error": 'not an "allowed" this service signed'}
 
@@ -291,6 +349,7 @@ async def answered(
             headers,
             destination,
             status,
+            intent_id=allowed.id,
         )
 
     if status >= 400:
@@ -316,18 +375,19 @@ async def answered(
 async def mcp_check(
     adna_validation_service_identity: AgentDNA,
     body: str,
-    cbac_fn: CbacFn | None = None,
+    cbac_url: str | None = None,
+    cbac_key: str = "",
     headers: dict | None = None,
-    description: str = "",
+    res_info: ResInfo | None = None,
 ) -> dict:
     """
     Run every check on one MCP tools/call, as check does on a REST call. The first no stops it.
-    body: the JSON-RPC request the agent sent. headers: what it sent the gateway (server_in).
-    description: the tool's description, as the MCP server gave it in tools/list, if the
-    gateway has it. CBAC gets its first line, as from an AgentDNA MCP server.
+    body: the JSON-RPC request the agent sent. headers: what it sent the gateway, for the
+    credential row (server_out), recorded once the checks are done, with what each one found.
+    res_info: the registered gateway that asked, for the credential row.
     """
-    opened = _tools_call(body)
-    if opened is None:
+    opened = _parse_tools_call(body)
+    if opened is None:  # nothing signed: no credential row, as nothing to file it under
         return {
             "allowed": False,
             "status": 400,
@@ -336,51 +396,48 @@ async def mcp_check(
         }
     request, workflow, name, arguments = opened
 
-    # Credential row: which key arrived with this call, as on /check
-    if headers is not None:
-        await asyncio.to_thread(
-            record_call,
-            adna_validation_service_identity,
-            workflow.get_latest_envelope(),
-            SOURCE_SERVER_IN,
-            headers,
-            adna_validation_service_identity.get_actor_id(),
+    checks = _skipped_checks()
+    try:
+        # GRADE: every signature, back to the person. A forged workflow is only logged (verify logs it).
+        code = await asyncio.to_thread(
+            adna_validation_service_identity.verify, workflow, VERIFY_HEAVY
         )
+        if code != RESULT_OK:
+            reason = "the signed workflow does not check out"
+            checks[CHECK_GRADE] = Check(CHECK_GRADE, CHECK_FAILED, reason)
+            return {"allowed": False, "status": 403, "reason": reason, "code": code}
+        checks[CHECK_GRADE] = Check(CHECK_GRADE, CHECK_PASSED)
 
-    # GRADE: every signature, back to the person. A forged workflow is only logged (verify logs it).
-    code = await asyncio.to_thread(adna_validation_service_identity.verify, workflow, VERIFY_HEAVY)
-    if code != RESULT_OK:
+        # Safelist and CBAC
+        refused = await _run_safelist_and_cbac(
+            adna_validation_service_identity,
+            workflow,
+            name,
+            arguments or {},
+            cbac_url,
+            cbac_key,
+            checks,
+        )
+        if refused:
+            return refused
+
+        # Yes: sign it, and say exactly what to forward
+        allowed = await asyncio.to_thread(
+            adna_validation_service_identity.build,
+            payload=json.dumps({"allowed": f"tools/call {name}"}),
+            previous_workflows=workflow,
+        )
         return {
-            "allowed": False,
-            "status": 403,
-            "reason": "the signed workflow does not check out",
-            "code": code,
+            "allowed": True,
+            "body": json.dumps(_strip_workflow(request)),
+            "workflow": allowed.serialize(),
+            "run_id": workflow.get_root_envelope().run_id,  # the person's run: a gateway can fetch keys for it
         }
-
-    # Whitelist and CBAC
-    refused = await _whitelist_and_cbac(
-        adna_validation_service_identity,
-        workflow,
-        name,
-        arguments or {},
-        cbac_fn,
-        str(description).partition("\n")[0],
-    )
-    if refused:
-        return refused
-
-    # Yes: sign it, and say exactly what to forward
-    allowed = await asyncio.to_thread(
-        adna_validation_service_identity.build,
-        payload=json.dumps({"allowed": f"tools/call {name}"}),
-        previous_workflows=workflow,
-    )
-    return {
-        "allowed": True,
-        "body": json.dumps(_without_workflow(request)),
-        "workflow": allowed.serialize(),
-        "run_id": workflow.get_root_envelope().run_id,  # the person's run: a gateway can fetch keys for it
-    }
+    finally:
+        if headers is not None:
+            await _record_auth_evidence(
+                adna_validation_service_identity, workflow, headers, checks, res_info
+            )
 
 
 async def mcp_answered(
@@ -402,8 +459,8 @@ async def mcp_answered(
     MCP server, and where (server_out). reason: why the call failed, when the
     gateway itself stopped it after the service's yes.
     """
-    allowed = await _genuine_allowed(adna_validation_service_identity, workflow)
-    call = _agents_tool_call(allowed) if allowed else None
+    allowed = await _verify_allowed(adna_validation_service_identity, workflow)
+    call = _get_agent_tool_call(allowed) if allowed else None
     if call is None:
         return {"error": 'not an "allowed" this service signed for a tools/call'}
 
@@ -417,10 +474,11 @@ async def mcp_answered(
             headers,
             destination,
             status,
+            intent_id=call.id,
         )
 
     # No answer to sign: an HTTP error, a JSON-RPC error, or no JSON-RPC answer at all
-    answer = _jsonrpc_answer(body)
+    answer = _parse_jsonrpc_answer(body)
     result = answer.get("result")
     if status >= 400 or not isinstance(result, dict):
         error = answer.get("error")
@@ -467,73 +525,104 @@ async def mcp_answered(
     return {"body": json.dumps({**answer, "result": {**result, "_meta": meta}})}
 
 
-async def _whitelist_and_cbac(
+async def _run_safelist_and_cbac(
     adna_validation_service_identity: AgentDNA,
     workflow: IntentWorkflow,
     call: str,
     arguments: dict,
-    cbac_fn: CbacFn | None,
-    description: str = "",
+    cbac_url: str | None,
+    cbac_key: str,
+    checks: dict[str, Check],
 ) -> dict | None:
     """
-    The whitelist and CBAC checks, the same for a REST call and a tools/call. A refusal, or None.
-    description: what's being called, for CBAC; a REST call has none.
+    The safelist and CBAC checks, the same for a REST call and a tools/call. A refusal, or None.
+    checks: where each one's result goes, for the credential row.
     """
-    agent_id = workflow.get_latest_envelope().from_
+    agent_call = workflow.get_latest_envelope()
 
-    # Whitelist: an admin approved everyone who signed the workflow (as the MCP server checks)
+    # Safelist: an admin approved everyone who signed the workflow (as the MCP server checks)
     try:
         refused = await asyncio.to_thread(
-            _not_whitelisted,
-            adna_validation_service_identity.agentdna_admin_url,
+            _fetch_denylist,
+            adna_validation_service_identity.provenance.provenance_url,
             workflow.list_actors(),
         )
     except Exception as error:
-        return await _refuse(
-            adna_validation_service_identity,
-            workflow,
-            f"could not check the whitelist: {error}",
-            ADMIN_WHITELIST_CHECK_SERVER_ERROR,
+        reason = f"could not check the safelist: {error}"
+        checks[CHECK_SAFELIST] = Check(CHECK_SAFELIST, CHECK_FAILED, reason)
+        return await _record_refusal(
+            adna_validation_service_identity, workflow, reason, ADMIN_SAFELIST_CHECK_SERVER_ERROR
         )
     if refused:
-        return await _refuse(
-            adna_validation_service_identity,
-            workflow,
-            f"not whitelisted: {', '.join(refused)}",
-            ADMIN_WHITELIST_CHECK_FAILED,
+        reason = f"not safelisted: {', '.join(refused)}"
+        checks[CHECK_SAFELIST] = Check(CHECK_SAFELIST, CHECK_FAILED, reason)
+        return await _record_refusal(
+            adna_validation_service_identity, workflow, reason, ADMIN_SAFELIST_CHECK_FAILED
         )
+    checks[CHECK_SAFELIST] = Check(CHECK_SAFELIST, CHECK_PASSED)
 
-    # CBAC: the call fits what the person asked (the same interface as the MCP server)
-    if cbac_fn:
-        try:
-            decision, status, message_hash = await cbac_fn(
-                agent_id,
-                adna_validation_service_identity.get_actor_id(),
-                call,
-                arguments,
-                _intent(workflow),
-                description,
-                workflow.id,
-            )
-        except Exception as error:
-            return await _refuse(
-                adna_validation_service_identity,
-                workflow,
-                f"could not run CBAC: {error}",
-                MIDDLEWARE_EXECUTION_FAILED,
-            )
-        if decision.lower() != "allow":
-            return await _refuse(
-                adna_validation_service_identity,
-                workflow,
-                f"CBAC said {decision}",
-                status,
-                record_payload=message_hash,
-            )
+    # CBAC: the call fits what the person asked
+    if not cbac_url:
+        checks[CHECK_CBAC] = Check(CHECK_CBAC, CHECK_DISABLED)
+        return None
+    try:
+        decision, status = await asyncio.to_thread(
+            cbac.authorize,
+            cbac_url,
+            cbac_key,
+            agent_id=agent_call.from_,
+            tool_name=call,
+            intent_id=workflow.id,
+            interaction_id=agent_call.interaction_id,
+            user_query=_get_intent(workflow),
+            arguments=arguments,
+            mcp_did=adna_validation_service_identity.get_actor_id(),
+        )
+    except Exception as error:
+        reason = f"could not run CBAC: {error}"
+        checks[CHECK_CBAC] = Check(CHECK_CBAC, CHECK_FAILED, reason)
+        return await _record_refusal(
+            adna_validation_service_identity, workflow, reason, MIDDLEWARE_EXECUTION_FAILED
+        )
+    if decision.lower() != "allow":
+        # Only the decision and its code: CBAC's message may hold the call's arguments
+        reason = f"CBAC said {decision} ({status})"
+        checks[CHECK_CBAC] = Check(CHECK_CBAC, CHECK_FAILED, reason)
+        return await _record_refusal(adna_validation_service_identity, workflow, reason, status)
+    checks[CHECK_CBAC] = Check(CHECK_CBAC, CHECK_PASSED)
     return None
 
 
-async def _genuine_allowed(
+async def _record_auth_evidence(
+    adna_validation_service_identity: AgentDNA,
+    workflow: IntentWorkflow,
+    headers: dict,
+    checks: dict[str, Check],
+    res_info: ResInfo | None,
+) -> None:
+    """
+    Credential row: which key arrived with this call, and what each check found
+    (checks, in the order they ran). Filed under the agent's signed step, the workflow's newest.
+    The service doesn't judge the key, so its status is unknown, as at an MCP server.
+    """
+    await asyncio.to_thread(
+        record_call,
+        adna_validation_service_identity,
+        workflow.get_latest_envelope(),
+        SOURCE_SERVER_OUT,
+        headers,
+        adna_validation_service_identity.get_actor_id(),
+        intent_id=workflow.id,
+        checks=list(checks.values()),
+        res_info=res_info,
+    )
+
+
+def _unauthorized_response() -> JSONResponse:
+    return JSONResponse({"error": f"missing or unregistered {SERVICE_KEY_HEADER}"}, status_code=401)
+
+
+async def _verify_allowed(
     adna_validation_service_identity: AgentDNA, workflow: str
 ) -> IntentWorkflow | None:
     """The workflow, if it ends in an "allowed" this service signed, and checks out. Else None."""
@@ -555,7 +644,7 @@ async def _genuine_allowed(
     return allowed
 
 
-def _tools_call(body: str) -> tuple[dict, IntentWorkflow, str, dict | None] | None:
+def _parse_tools_call(body: str) -> tuple[dict, IntentWorkflow, str, dict | None] | None:
     """The JSON-RPC tools/call, its signed workflow, the tool and its arguments. None if any is missing."""
     try:
         request = json.loads(body)
@@ -574,7 +663,7 @@ def _tools_call(body: str) -> tuple[dict, IntentWorkflow, str, dict | None] | No
     return request, workflow, name, arguments
 
 
-def _without_workflow(request: dict) -> dict:
+def _strip_workflow(request: dict) -> dict:
     """The tools/call to forward: the agent's own, without the signed workflow."""
     params = dict(request["params"])
     meta = {key: value for key, value in params["_meta"].items() if key != AGENTDNA_META_KEY}
@@ -585,87 +674,85 @@ def _without_workflow(request: dict) -> dict:
     return {**request, "params": params}
 
 
-def _agents_tool_call(allowed: IntentWorkflow) -> IntentWorkflow | None:
+def _get_agent_tool_call(allowed: IntentWorkflow) -> IntentWorkflow | None:
     """The agent's tools/call under the service's "allowed", as a workflow of its own. None if
     the step under it is not a tools/call."""
     parents = allowed.get_latest_envelope().parent_envelope or []
     if not parents:
         return None
     call = replace(allowed, envelope=parents[0])
-    signed = _signed(call)
+    signed = _parse_latest_payload(call)
     if not isinstance(signed, dict) or signed.get("method") != "tools/call":
         return None
     return call
 
 
-def _signed(workflow: IntentWorkflow) -> object:
+def _parse_latest_payload(workflow: IntentWorkflow) -> object:
     """What the newest step signed, read as JSON. None if it isn't JSON."""
-    return _json(workflow.get_latest_envelope().payload)
+    return _parse_json(workflow.get_latest_envelope().payload)
 
 
-def _json(text: str) -> object:
+def _parse_json(text: str) -> object:
     try:
         return json.loads(text)
     except (TypeError, ValueError):
         return None
 
 
-def _jsonrpc_answer(body: str) -> dict:
+def _parse_jsonrpc_answer(body: str) -> dict:
     """
     The JSON-RPC answer in an MCP server's reply: the body itself when it's JSON,
     or, in an event stream, the last message that answers (has a result or an
     error); notifications sent before it are skipped. {} if there's none.
     """
-    answer = _json(body)
+    answer = _parse_json(body)
     if isinstance(answer, dict):
         return answer
-    for message in reversed(_event_stream_messages(body)):
+    for message in reversed(_parse_event_stream(body)):
         if isinstance(message, dict) and ("result" in message or "error" in message):
             return message
     return {}
 
 
-def _event_stream_messages(body: str) -> list:
+def _parse_event_stream(body: str) -> list:
     """The data of each event in an event stream, read as JSON (None if it isn't)."""
     messages, data = [], []
     for line in [*(body or "").splitlines(), ""]:  # a blank line ends an event
         if not line:
             if data:
-                messages.append(_json("\n".join(data)))
+                messages.append(_parse_json("\n".join(data)))
                 data = []
         elif line.startswith("data:"):
             data.append(line[5:].removeprefix(" "))
     return messages
 
 
-async def _refuse(
+async def _record_refusal(
     adna_validation_service_identity: AgentDNA,
     workflow,
     reason: str,
     code: int,
-    record_payload: str | None = None,
 ) -> dict:
-    """Sign the refusal onto the workflow and record it. CBAC's reason may hold
-    personal data, so only its hash is recorded, as the MCP server does."""
+    """Sign the refusal onto the workflow and record it."""
     await asyncio.to_thread(
-        record_failure, adna_validation_service_identity, workflow, record_payload or reason, code
+        record_failure, adna_validation_service_identity, workflow, reason, code
     )
     return {"allowed": False, "status": 403, "reason": reason, "code": code}
 
 
-def _not_whitelisted(admin_url: str, actor_ids: list[str]) -> list[str]:
-    """The actors the admin server has not whitelisted: the same request as the MCP server's."""
+def _fetch_denylist(provenance_url: str, actor_ids: list[str]) -> list[str]:
+    """The actors the admin server has not safelisted: the same request as the MCP server's."""
     response = requests.post(
-        urljoin(admin_url, "/agent-admin/v1/whitelist/check"), json={"dids": actor_ids}, timeout=30
+        urljoin(provenance_url, "/core/v1/admin/safelist"), json={"dids": actor_ids}, timeout=30
     )
     response.raise_for_status()
     answer = response.json()
     if not answer["status"]:
-        raise RuntimeError("the admin server could not check the whitelist")
-    return answer["data"]["blacklist"]
+        raise RuntimeError("the admin server could not check the safelist")
+    return answer["data"]["denylist"]
 
 
-def _intent(workflow) -> str:
+def _get_intent(workflow) -> str:
     """What the person asked: the body of their signed call, or their plain text."""
     payload = workflow.get_root_envelope().payload
     try:
@@ -674,7 +761,7 @@ def _intent(workflow) -> str:
         return payload
 
 
-def _arguments(body: str | bytes) -> dict:
+def _get_cbac_arguments(body: str | bytes) -> dict:
     """The signed body as CBAC's tool arguments: the JSON object, the text as is, or a binary body's size."""
     if isinstance(body, bytes):
         return {"body": f"<binary, {len(body)} bytes>"}
