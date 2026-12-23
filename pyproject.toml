@@ -20,7 +20,7 @@ authors = [
 dependencies = [
   # Signed HTTP calls: agentdna PR #83. Pinned to its branch until it is released.
   "agent-dna>=0.7.0",
-  "cbac>=0.1.2",
+  "psycopg[binary]>=3.2",
   "python-dotenv>=1.0.0",
   "requests>=2.0.0",
   "starlette",
@@ -61,3 +61,6 @@ venvPath = "."
 venv = ".venv"
 include = ["adna_validation"]
 exclude = ["examples", ".venv", "**/__pycache__"]
+
+[tool.uv.sources]
+agent-dna = { path = "/home/arnab/work/agentdna/agentdna", editable = true }

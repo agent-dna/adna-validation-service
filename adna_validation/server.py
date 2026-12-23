@@ -13,16 +13,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentdna.mcp.server.types import CbacFn
-from cbac import authorize
 from dotenv import dotenv_values
 
 ENV_FILE = ".env"
 REQUIRED = (
     "AGENTDNA_API_KEY",
     "PROVENANCE_LAYER_URL",
-    "ADMIN_SERVER_URL",
     "ADNA_VALIDATION_SERVICE_IDENTITY",
+    "DATABASE_URL",
 )
 
 
@@ -34,11 +32,12 @@ class SettingsError(Exception):
 class Settings:
     api_key: str
     provenance_layer_url: str
-    admin_server_url: str
     adna_validation_service_identity: str  # the name of the service's AgentDNA identity
+    database_url: str  # Postgres: the registered services (services.py)
     host: str = "127.0.0.1"
     port: int = 8810
     cbac_url: str = "https://cbac-service.agentdna.io"
+    cbac_key: str = ""  # X-CBAC-Key: required while CBAC is on
     cbac_enabled: bool = True
 
 
@@ -55,8 +54,8 @@ def load_settings(env_file: Path) -> Settings:
     defaults = Settings(
         api_key="",
         provenance_layer_url="",
-        admin_server_url="",
         adna_validation_service_identity="",
+        database_url="",
     )
 
     port = values.get("PORT") or str(defaults.port)
@@ -66,36 +65,20 @@ def load_settings(env_file: Path) -> Settings:
     cbac_enabled = (values.get("CBAC_ENABLED") or "true").lower()
     if cbac_enabled not in ("true", "false"):
         raise SettingsError(f"{env_file}: CBAC_ENABLED must be true or false, not {cbac_enabled!r}")
+    if cbac_enabled == "true" and not values.get("CBAC_KEY"):
+        raise SettingsError(f"{env_file}: set CBAC_KEY, or CBAC_ENABLED=false")
 
     return Settings(
         api_key=values["AGENTDNA_API_KEY"],
         provenance_layer_url=values["PROVENANCE_LAYER_URL"],
-        admin_server_url=values["ADMIN_SERVER_URL"],
         adna_validation_service_identity=values["ADNA_VALIDATION_SERVICE_IDENTITY"],
+        database_url=values["DATABASE_URL"],
         host=values.get("HOST") or defaults.host,
         port=int(port),
         cbac_url=values.get("CBAC_URL") or defaults.cbac_url,
+        cbac_key=values.get("CBAC_KEY") or defaults.cbac_key,
         cbac_enabled=cbac_enabled == "true",
     )
-
-
-def cbac_fn(cbac_url: str) -> CbacFn:
-    """CBAC: the validator's inputs, passed to the CBAC service as they are."""
-
-    async def ask_cbac(agent_id, service_id, call, arguments, intent, description, intent_id):
-        return await authorize(
-            agent_id,
-            service_id,
-            call,
-            arguments,
-            intent,
-            description,
-            intent_id,
-            callee_type="tool",
-            cbac_url=cbac_url,
-        )
-
-    return ask_cbac
 
 
 def main() -> None:
@@ -117,11 +100,12 @@ def main() -> None:
         type="tool",
         api_key=settings.api_key,
         provenance_layer_url=settings.provenance_layer_url,
-        admin_server_url=settings.admin_server_url,
     )
     app = create_app(
         adna_validation_service_identity,
-        cbac_fn(settings.cbac_url) if settings.cbac_enabled else None,
+        database_url=settings.database_url,
+        cbac_url=settings.cbac_url if settings.cbac_enabled else None,
+        cbac_key=settings.cbac_key,
     )
 
     print(

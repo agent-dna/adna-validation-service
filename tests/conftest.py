@@ -1,6 +1,8 @@
 import json
 import secrets
+from dataclasses import asdict, astuple
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -13,7 +15,10 @@ from agentdna.types import (
     ACTOR_TYPE_USER,
 )
 
+from adna_validation import cbac as cbac_client
 from adna_validation import validator
+from adna_validation.db import services
+from adna_validation.services import SERVICE_KEY_HEADER, hash_service_key
 
 ONLINE_PROVENANCE_NODE = "https://chain-connector-2-dev.rubix.net"
 DUMMY_API_KEY = "31c1fd3f-5f2e-4dd1-9693-529de70c8347"
@@ -61,9 +66,9 @@ def second_agent():
 
 @pytest.fixture
 def recorded(second_agent, monkeypatch):
-    """Whitelist says yes; recorded steps are kept here instead of sent to the provenance layer."""
+    """Safelist says yes; recorded steps are kept here instead of sent to the provenance layer."""
     steps = []
-    monkeypatch.setattr(validator, "_not_whitelisted", lambda url, actor_ids: [])
+    monkeypatch.setattr(validator, "_fetch_denylist", lambda url, actor_ids: [])
     monkeypatch.setattr(second_agent, "record", steps.append)
     return steps
 
@@ -84,3 +89,67 @@ def evidence_rows(monkeypatch, tmp_path):
         )
     )
     httpx.Client.__init__, httpx.AsyncClient.__init__, HTTPAdapter.send = saved
+
+
+@pytest.fixture
+def check_rows(monkeypatch):
+    """
+    What each check endpoint's credential row is given: its intent_id, its checks in order, each
+    as (check_type, status, message), and res_info as a dict. record_call is replaced by one
+    with the SDK's signature, so nothing is observed or sent.
+    """
+    rows = []
+
+    def record_call(
+        dna, step, source, headers, host, status=None, *, intent_id, checks=None, res_info=None
+    ):
+        rows.append(
+            {
+                "intent_id": intent_id,
+                "checks": [astuple(check) for check in checks] if checks is not None else None,
+                "res_info": asdict(res_info) if res_info is not None else None,
+            }
+        )
+
+    monkeypatch.setattr(validator, "record_call", record_call)
+    return rows
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    """
+    One registered gateway, "Support Kong", in place of Postgres: the database_url for
+    create_app, its key's hash, and the headers it sends (X-ADNA-Gateway-Key) on /check
+    and /mcp/check.
+    """
+    key = "the-gateway-key"
+
+    async def get_service_name(database_url, hashed):
+        return "Support Kong" if hashed == hash_service_key(key) else None
+
+    monkeypatch.setattr(services, "get_service_name", get_service_name)
+    return SimpleNamespace(
+        database_url="postgresql://test/adna_validation",
+        key_hash=hash_service_key(key),
+        headers={SERVICE_KEY_HEADER: key},
+    )
+
+
+@pytest.fixture
+def cbac(monkeypatch):
+    """
+    CBAC, in place of the CBAC service: url and key to give the validator, every call it
+    was asked to decide (calls), and its answer: (decision, status code), or error to raise.
+    """
+    fake = SimpleNamespace(
+        url="http://cbac.test", key="the-cbac-key", calls=[], answer=("allow", 4301), error=None
+    )
+
+    def authorize(cbac_url, cbac_key, **call):
+        fake.calls.append({"cbac_url": cbac_url, "cbac_key": cbac_key, **call})
+        if fake.error:
+            raise fake.error
+        return fake.answer
+
+    monkeypatch.setattr(cbac_client, "authorize", authorize)
+    return fake

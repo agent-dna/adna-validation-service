@@ -1,6 +1,5 @@
-"""The standalone server: its settings, from .env alone, and its CBAC."""
+"""The standalone server: its settings, from .env alone."""
 
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -10,8 +9,9 @@ from adna_validation import server
 REQUIRED = """
 AGENTDNA_API_KEY=key
 PROVENANCE_LAYER_URL=https://provenance.example
-ADMIN_SERVER_URL=https://admin.example
 ADNA_VALIDATION_SERVICE_IDENTITY=Validation Service
+DATABASE_URL=postgresql://adna@db.example/adna_validation
+CBAC_KEY=the-cbac-key
 """
 
 
@@ -42,11 +42,12 @@ def test_defaults(tmp_path):
     assert server.load_settings(env_file(tmp_path, REQUIRED)) == server.Settings(
         api_key="key",
         provenance_layer_url="https://provenance.example",
-        admin_server_url="https://admin.example",
         adna_validation_service_identity="Validation Service",
+        database_url="postgresql://adna@db.example/adna_validation",
         host="127.0.0.1",
         port=8810,
         cbac_url="https://cbac-service.agentdna.io",
+        cbac_key="the-cbac-key",
         cbac_enabled=True,
     )
 
@@ -59,11 +60,12 @@ def test_every_setting_from_the_file(tmp_path):
     assert server.load_settings(env_file(tmp_path, text)) == server.Settings(
         api_key="key",
         provenance_layer_url="https://provenance.example",
-        admin_server_url="https://admin.example",
         adna_validation_service_identity="Validation Service",
+        database_url="postgresql://adna@db.example/adna_validation",
         host="0.0.0.0",
         port=9000,
         cbac_url="https://cbac.example",
+        cbac_key="the-cbac-key",
         cbac_enabled=False,
     )
 
@@ -91,28 +93,14 @@ def test_wrong_values_are_refused(tmp_path, line, error):
 def test_the_sample_lists_every_setting():
     sample = (Path(__file__).parent.parent / ".env.sample").read_text()
 
-    for key in (*server.REQUIRED, "HOST", "PORT", "CBAC_URL", "CBAC_ENABLED"):
+    for key in (*server.REQUIRED, "HOST", "PORT", "CBAC_URL", "CBAC_KEY", "CBAC_ENABLED"):
         assert f"\n{key}=" in sample
 
 
-def test_cbac_gets_the_validators_inputs_as_they_are(monkeypatch):
-    asked = []
+def test_cbac_needs_its_key_only_while_it_is_on(tmp_path):
+    without_key = REQUIRED.replace("CBAC_KEY=the-cbac-key\n", "")
 
-    async def authorize(*args, **kwargs):
-        asked.append((args, kwargs))
-        return "allow", 1000, "hash"
-
-    monkeypatch.setattr(server, "authorize", authorize)
-    ask_cbac = server.cbac_fn("https://cbac.example")
-
-    verdict = asyncio.run(
-        ask_cbac("agent", "service", "POST /stripe/v1/refunds", {"amount": 4000}, "£40", "", "wf")
-    )
-
-    assert verdict == ("allow", 1000, "hash")
-    assert asked == [
-        (
-            ("agent", "service", "POST /stripe/v1/refunds", {"amount": 4000}, "£40", "", "wf"),
-            {"callee_type": "tool", "cbac_url": "https://cbac.example"},
-        )
-    ]
+    with pytest.raises(server.SettingsError, match="CBAC_KEY"):
+        server.load_settings(env_file(tmp_path, without_key))
+    settings = server.load_settings(env_file(tmp_path, without_key + "CBAC_ENABLED=false\n"))
+    assert (settings.cbac_enabled, settings.cbac_key) == (False, "")
