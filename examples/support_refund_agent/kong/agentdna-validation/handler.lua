@@ -20,7 +20,7 @@
 local http = require "resty.http"
 local cjson = require "cjson.safe"
 
-local AgentDNAValidation = { PRIORITY = 900, VERSION = "0.2.0" }
+local AgentDNAValidation = { PRIORITY = 900, VERSION = "0.3.0" }
 
 local function post(url, timeout, data)
   local client = http.new()
@@ -67,7 +67,13 @@ function AgentDNAValidation:access(conf)
   end
 
   kong.ctx.plugin.workflow = verdict.workflow
-  kong.ctx.shared.agentdna = { workflow = verdict.workflow, run_id = verdict.run_id }  -- for plugins after this one
+  -- For plugins after this one. run_id and signer_did go to IBS together, so it can
+  -- check the signer is that run's person.
+  kong.ctx.shared.agentdna = {
+    workflow = verdict.workflow,
+    run_id = verdict.run_id,
+    signer_did = verdict.signer_did,
+  }
   kong.service.request.enable_buffering()  -- hold the app's answer, to hand it to the service
   kong.service.request.clear_header("Accept-Encoding")  -- the service signs the answer as text: no compression
   kong.service.request.set_method(verdict.method)

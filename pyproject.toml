@@ -35,6 +35,7 @@ Repository = "https://github.com/agent-dna/adna-validation-service"
 
 [dependency-groups]
 dev = [
+  "joserfc>=1.7.5",  # tests/test_ibs_key.py: the Kong plugin's sealed keys (Kong gets it from kong/Dockerfile)
   "pyright>=1.1.411",
   "pytest>=8.0.0",
   "ruff==0.16.0",
