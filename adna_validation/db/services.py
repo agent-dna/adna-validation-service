@@ -61,6 +61,23 @@ async def get_service_name(database_url: str, key_hash: str) -> str | None:
     return row[0] if row else None
 
 
+async def get_gateway_kids(database_url: str, name: str) -> set[str]:
+    """
+    The kids of every public key registered to this gateway: the keys a
+    credential sealed for it can name. Empty if it has none, or if no gateway
+    has registered a public key yet (the table isn't there).
+    """
+    try:
+        async with await psycopg.AsyncConnection.connect(database_url) as connection:
+            cursor = await connection.execute(
+                "SELECT kid FROM gateway_public_keys WHERE name = %s", (name,)
+            )
+            rows = await cursor.fetchall()
+    except psycopg.errors.UndefinedTable:
+        return set()
+    return {row[0] for row in rows}
+
+
 def insert_service(
     database_url: str,
     name: str,
