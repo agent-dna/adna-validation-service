@@ -33,3 +33,11 @@ plugins:
   - name: agentdna-validation
     config:
       validation_url: http://host.docker.internal:8810
+      gateway_key: "{vault://env/adna-gateway-key}"   # from scripts/register_service.py
+
+  # The person's own credential, from the sealed credential their agent carried,
+  # when the validation service says to use it. Otherwise the route's env-key runs.
+  - name: sealed-key
+    config:
+      gateway_private_key: "{vault://env/gateway-private-key}"
+      validation_url: http://host.docker.internal:8810

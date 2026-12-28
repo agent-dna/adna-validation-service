@@ -51,6 +51,9 @@ function IbsKey:access(conf)
   if not allowed then
     return
   end
+  if allowed.has_key then
+    return  -- sealed-key already put the person's own key on, from their sealed credential
+  end
   local run_id = text(allowed.run_id)
   local signer_did = text(allowed.signer_did)
   if run_id == "" then

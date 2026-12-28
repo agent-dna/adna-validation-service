@@ -22,6 +22,8 @@ from joserfc.jwk import ECKey
 KONG_IMAGE = "kong:3.9.1"
 ROOT = Path(__file__).parents[1]
 PLUGIN = ROOT / "examples/support_refund_agent/kong/ibs-key"
+# agentdna/jwe.lua, shared with sealed-key
+JWE_OPENER = ROOT / "examples/support_refund_agent/kong/agentdna"
 CASES_RUNNER = Path(__file__).parent / "lua/sealed_token_cases.lua"
 RUN, APP = "R1", "github"
 
@@ -103,6 +105,7 @@ def opened(tmp_path_factory):
         [
             "docker", "run", "--rm", "--entrypoint", "resty",
             "-v", f"{PLUGIN}:/kong/kong/plugins/ibs-key:ro",
+            "-v", f"{JWE_OPENER}:/kong/agentdna:ro",
             "-v", f"{CASES_RUNNER}:/tests/sealed_token_cases.lua:ro",
             "-v", f"{cases_dir}:/cases:ro",
             KONG_IMAGE, "/tests/sealed_token_cases.lua",

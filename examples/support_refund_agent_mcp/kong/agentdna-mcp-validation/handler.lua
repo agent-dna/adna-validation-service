@@ -14,10 +14,19 @@
 -- agentdna_mcp_tools (nginx_http_lua_shared_dict). They come from the MCP server,
 -- never from the caller. A tool not listed yet through Kong goes without one.
 --
--- Before forwarding (/mcp/check, with the tool's description if known):
---   yes -> forward the tools/call the service returns (the agent's, without its workflow)
+-- Every call to the service carries Kong's registered key (X-ADNA-Gateway-Key).
+--
+-- Before forwarding (/mcp/check, with the tool's description if known, and the
+-- MCP server the call goes to: upstream):
+--   yes -> forward the tools/call the service returns (the agent's, without its workflow).
+--          "use_sealed_credential" goes to the plugins after this one: true, and
+--          sealed-key puts the person's sealed credential on the call; false, and
+--          the route's own key plugin (env-key) does, as without AgentDNA
 --   no  -> answer the caller with the service's status (the service already recorded it)
 --   service unreachable or broken -> refuse (fail closed)
+--
+-- A sealed credential (x-agentdna-sealed) is never forwarded to the MCP server,
+-- whatever the answer: only the validation service reads it, and only sealed-key opens it.
 --
 -- After the MCP server answers (/mcp/answered), whatever the answer:
 --   result -> send the caller exactly the JSON-RPC answer the service returns: the
@@ -29,17 +38,19 @@
 local http = require "resty.http"
 local cjson = require "cjson.safe"
 
-local AgentDNAMCPValidation = { PRIORITY = 900, VERSION = "0.1.0" }
+local AgentDNAMCPValidation = { PRIORITY = 900, VERSION = "0.2.0" }
 
 local TOOLS = "agentdna_mcp_tools"  -- the shared dict of tool descriptions
+local SEALED_CREDENTIAL_HEADER = "x-agentdna-sealed"
+local GATEWAY_KEY_HEADER = "X-ADNA-Gateway-Key"
 
-local function post(url, timeout, data)
+local function post(conf, path, data)
   local client = http.new()
-  client:set_timeout(timeout)
-  local reply, err = client:request_uri(url, {
+  client:set_timeout(conf.timeout)
+  local reply, err = client:request_uri(conf.validation_url .. path, {
     method = "POST",
     body = cjson.encode(data),
-    headers = { ["Content-Type"] = "application/json" },
+    headers = { ["Content-Type"] = "application/json", [GATEWAY_KEY_HEADER] = conf.gateway_key },
   })
   if not reply or reply.status ~= 200 then
     return nil, err or ("status " .. reply.status)
@@ -123,6 +134,15 @@ local function learn_descriptions(body)
   end
 end
 
+-- The MCP server this route forwards to, as the service compares it: scheme, host and port
+local function upstream_of_route()
+  local service = kong.router.get_service()
+  if not service or not service.host then
+    return nil
+  end
+  return (service.protocol or "http") .. "://" .. service.host .. ":" .. (service.port or "")
+end
+
 -- The tool's description, if a tools/list answer gave it
 local function description_of(name)
   local tools = ngx.shared[TOOLS]
@@ -132,6 +152,14 @@ local function description_of(name)
 end
 
 function AgentDNAMCPValidation:access(conf)
+  -- What the caller sent, read before the sealed credential is taken off: in Kong,
+  -- taking a header off the call to the MCP server takes it off the caller's request too
+  local caller_headers = kong.request.get_headers()
+  local sealed_credential = kong.request.get_header(SEALED_CREDENTIAL_HEADER)
+
+  -- Never to the MCP server: whatever the answer, and on messages that aren't AgentDNA's too
+  kong.service.request.clear_header(SEALED_CREDENTIAL_HEADER)
+
   local body, err = kong.request.get_raw_body()
   if not body then  -- bigger than nginx_http_client_body_buffer_size
     return kong.response.exit(413, { error = "the call is too big for the gateway: " .. (err or "") })
@@ -148,10 +176,11 @@ function AgentDNAMCPValidation:access(conf)
     return  -- not AgentDNA's: the route's own settings decide
   end
 
-  local verdict = post(conf.validation_url .. "/validation/v1/mcp/check", conf.timeout, {
+  local verdict = post(conf, "/validation/v1/mcp/check", {
     body = body,
-    headers = kong.request.get_headers(),  -- what the caller sent: for the credential row (server_in)
+    headers = caller_headers,  -- what the caller sent: for the credential row, and its sealed credential
     description = description_of(message.params.name),  -- from the MCP server's tools/list, for CBAC
+    upstream = upstream_of_route(),  -- the MCP server the call goes to, for a sealed credential
   })
   if not verdict then
     return kong.response.exit(503, { error = "the AgentDNA validation service did not answer" })
@@ -161,7 +190,15 @@ function AgentDNAMCPValidation:access(conf)
   end
 
   kong.ctx.plugin.workflow = verdict.workflow
-  kong.ctx.shared.agentdna = { workflow = verdict.workflow, run_id = verdict.run_id }  -- for plugins after this one
+  -- For plugins after this one. use_sealed_credential: sealed-key opens the person's
+  -- sealed credential (handed over here: the header is already off); otherwise the
+  -- route's own key plugin runs.
+  kong.ctx.shared.agentdna = {
+    workflow = verdict.workflow,
+    run_id = verdict.run_id,
+    use_sealed_credential = verdict.use_sealed_credential == true,
+    sealed_credential = sealed_credential,
+  }
   kong.service.request.enable_buffering()  -- hold the MCP server's answer, to hand it to the service
   kong.service.request.clear_header("Accept-Encoding")  -- the service signs the answer as text: no compression
   kong.service.request.set_raw_body(verdict.body)
@@ -179,7 +216,7 @@ function AgentDNAMCPValidation:response(conf)
   end
 
   local status = kong.service.response.get_status()
-  local result, err = post(conf.validation_url .. "/validation/v1/mcp/answered", conf.timeout, {
+  local result, err = post(conf, "/validation/v1/mcp/answered", {
     workflow = kong.ctx.plugin.workflow,
     status = status,
     body = kong.service.response.get_raw_body() or "",

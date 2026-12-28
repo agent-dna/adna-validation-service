@@ -4,10 +4,18 @@
 -- with no workflow isn't AgentDNA's: it goes on as it would without this plugin.
 -- A body too big to read is refused (413).
 --
--- Before forwarding (/check):
---   yes -> forward the signed method, content type and body (never the request's own)
+-- Every call to the service carries Kong's registered key (X-ADNA-Gateway-Key).
+--
+-- Before forwarding (/check, with the app the call goes to: upstream):
+--   yes -> forward the signed method, content type and body (never the request's own).
+--          "use_sealed_credential" goes to the plugins after this one: true, and
+--          sealed-key puts the person's sealed credential on the call; false, and
+--          the route's own key plugin (env-key, ibs-key) does, as without AgentDNA
 --   no  -> answer the caller with the service's status (the service already recorded it)
 --   service unreachable or broken -> refuse (fail closed)
+--
+-- A sealed credential (x-agentdna-sealed) is never forwarded to the app, whatever
+-- the answer: only the validation service reads it, and only sealed-key opens it.
 --
 -- After the app answers (/answered), whatever the answer:
 --   success -> send the caller exactly the body the service returns: the workflow, with the
@@ -20,15 +28,18 @@
 local http = require "resty.http"
 local cjson = require "cjson.safe"
 
-local AgentDNAValidation = { PRIORITY = 900, VERSION = "0.3.0" }
+local AgentDNAValidation = { PRIORITY = 900, VERSION = "0.4.0" }
 
-local function post(url, timeout, data)
+local SEALED_CREDENTIAL_HEADER = "x-agentdna-sealed"
+local GATEWAY_KEY_HEADER = "X-ADNA-Gateway-Key"
+
+local function post(conf, path, data)
   local client = http.new()
-  client:set_timeout(timeout)
-  local reply, err = client:request_uri(url, {
+  client:set_timeout(conf.timeout)
+  local reply, err = client:request_uri(conf.validation_url .. path, {
     method = "POST",
     body = cjson.encode(data),
-    headers = { ["Content-Type"] = "application/json" },
+    headers = { ["Content-Type"] = "application/json", [GATEWAY_KEY_HEADER] = conf.gateway_key },
   })
   if not reply or reply.status ~= 200 then
     return nil, err or ("status " .. reply.status)
@@ -36,7 +47,24 @@ local function post(url, timeout, data)
   return cjson.decode(reply.body)
 end
 
+-- The app this route forwards to, as the service compares it: scheme, host and port
+local function upstream_of_route()
+  local service = kong.router.get_service()
+  if not service or not service.host then
+    return nil
+  end
+  return (service.protocol or "http") .. "://" .. service.host .. ":" .. (service.port or "")
+end
+
 function AgentDNAValidation:access(conf)
+  -- What the caller sent, read before the sealed credential is taken off: in Kong,
+  -- taking a header off the call to the app takes it off the caller's request too
+  local caller_headers = kong.request.get_headers()
+  local sealed_credential = kong.request.get_header(SEALED_CREDENTIAL_HEADER)
+
+  -- Never to the app: whatever the answer, and on calls that aren't AgentDNA's too
+  kong.service.request.clear_header(SEALED_CREDENTIAL_HEADER)
+
   -- The path exactly as the agent sent (and signed) it, with the query string
   local path = kong.request.get_raw_path()
   local query = kong.request.get_raw_query()
@@ -54,10 +82,11 @@ function AgentDNAValidation:access(conf)
     return  -- no workflow: not an AgentDNA call, so the route's own settings decide
   end
 
-  local verdict = post(conf.validation_url .. "/validation/v1/check", conf.timeout, {
+  local verdict = post(conf, "/validation/v1/check", {
     path = path,
     body = body,
-    headers = kong.request.get_headers(),  -- what the caller sent: for the credential row (server_in)
+    headers = caller_headers,              -- what the caller sent: for the credential row, and its sealed credential
+    upstream = upstream_of_route(),        -- the app the call goes to, for a sealed credential
   })
   if not verdict then
     return kong.response.exit(503, { error = "the AgentDNA validation service did not answer" })
@@ -68,11 +97,15 @@ function AgentDNAValidation:access(conf)
 
   kong.ctx.plugin.workflow = verdict.workflow
   -- For plugins after this one. run_id and signer_did go to IBS together, so it can
-  -- check the signer is that run's person.
+  -- check the signer is that run's person. use_sealed_credential: sealed-key opens
+  -- the person's sealed credential (handed over here: the header is already off);
+  -- otherwise the route's own key plugin runs.
   kong.ctx.shared.agentdna = {
     workflow = verdict.workflow,
     run_id = verdict.run_id,
     signer_did = verdict.signer_did,
+    use_sealed_credential = verdict.use_sealed_credential == true,
+    sealed_credential = sealed_credential,
   }
   kong.service.request.enable_buffering()  -- hold the app's answer, to hand it to the service
   kong.service.request.clear_header("Accept-Encoding")  -- the service signs the answer as text: no compression
@@ -94,7 +127,7 @@ function AgentDNAValidation:response(conf)
     return
   end
 
-  local result, err = post(conf.validation_url .. "/validation/v1/answered", conf.timeout, {
+  local result, err = post(conf, "/validation/v1/answered", {
     workflow = kong.ctx.plugin.workflow,
     status = kong.service.response.get_status(),
     content_type = kong.service.response.get_header("Content-Type") or "",

@@ -15,6 +15,9 @@ function EnvKey:access(conf)
   if not (allowed or session) then
     return  -- no key
   end
+  if allowed and allowed.has_key then
+    return  -- sealed-key already put the person's own key on
+  end
   kong.service.request.set_header(conf.header, conf.key)
 end
 
