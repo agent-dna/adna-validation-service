@@ -1,0 +1,93 @@
+name: Deploy
+
+# A merged PR is a push to its base branch:
+#   develop -> the dev VM (password login)
+#   main    -> the test-prod VM (key login)
+#
+# Copies the source only; it does not install or restart the service. The
+# VM's own .env and .venv are left alone.
+#
+# Secrets, set on each GitHub environment (Settings -> Environments):
+#   VM_HOST         the VM's address
+#   VM_USER         the user to log in as
+#   VM_PATH         the directory to copy the source into; created if missing,
+#                   so VM_USER must be allowed to create it
+#   VM_KNOWN_HOSTS  the VM's host key: the output of `ssh-keyscan <VM_HOST>`
+#   VM_PASSWORD     dev only
+#   VM_SSH_KEY      test-prod only: the private key, whole
+
+on:
+  push:
+    branches: [develop, main]
+
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  deploy-dev:
+    if: github.ref_name == 'develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: dev
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Trust the VM's host key
+        env:
+          VM_KNOWN_HOSTS: ${{ secrets.VM_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VM_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Install sshpass
+        run: sudo apt-get update && sudo apt-get install -y sshpass
+
+      - name: Copy the source to the VM
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_PATH: ${{ secrets.VM_PATH }}
+          SSHPASS: ${{ secrets.VM_PASSWORD }}
+        run: |
+          sshpass -e ssh -o StrictHostKeyChecking=yes "$VM_USER@$VM_HOST" \
+            "mkdir -p -- $(printf '%q' "$VM_PATH")"
+          sshpass -e rsync -az --delete \
+            --exclude .git/ --exclude .github/ --exclude .venv/ --exclude .env \
+            -e "ssh -o StrictHostKeyChecking=yes" \
+            ./ "$VM_USER@$VM_HOST:$VM_PATH/"
+
+  deploy-test-prod:
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: test-prod
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Trust the VM's host key, and load the deploy key
+        env:
+          VM_KNOWN_HOSTS: ${{ secrets.VM_KNOWN_HOSTS }}
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VM_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+      - name: Copy the source to the VM
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_PATH: ${{ secrets.VM_PATH }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$VM_USER@$VM_HOST" \
+            "mkdir -p -- $(printf '%q' "$VM_PATH")"
+          rsync -az --delete \
+            --exclude .git/ --exclude .github/ --exclude .venv/ --exclude .env \
+            -e "ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+            ./ "$VM_USER@$VM_HOST:$VM_PATH/"
