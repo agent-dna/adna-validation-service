@@ -4,8 +4,10 @@ from dataclasses import asdict, astuple
 from pathlib import Path
 from types import SimpleNamespace
 
+import agentdna
 import httpx
 import pytest
+from agentdna import configuration
 from agentdna.auth import httpobserver
 from agentdna.auth.key import ENV_KEY
 from agentdna.auth.sink import ENV_FILE
@@ -165,6 +167,10 @@ def sealing(monkeypatch):
     here instead of Postgres.
     """
     gateway_key = ECKey.generate_key("P-256", parameters={"kid": "gw-1"})
+
+    # The SDK seals to the gateway set for the whole process; put it back after the test
+    monkeypatch.setattr(configuration, "_gateway_public_key", configuration.gateway_public_key())
+    agentdna.configure(gateway_public_key=gateway_key.as_dict(private=False))
     person = AgentDNA(
         name=f"user-test-{secrets.token_hex(8)}",
         type=ACTOR_TYPE_USER,
@@ -172,7 +178,6 @@ def sealing(monkeypatch):
         provenance_layer_url=ONLINE_PROVENANCE_NODE,
         skip_actor_id_registration=True,
         config_dir=CONFIG_DIR,
-        gateway_public_key=gateway_key.as_dict(private=False),
     )
     first_uses = {}
 
