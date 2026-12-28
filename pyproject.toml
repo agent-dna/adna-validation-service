@@ -61,6 +61,3 @@ venvPath = "."
 venv = ".venv"
 include = ["adna_validation", "scripts"]
 exclude = ["examples", ".venv", "**/__pycache__"]
-
-[tool.uv.sources]
-agent-dna = { path = "/home/arnab/work/agentdna/agentdna", editable = true }
