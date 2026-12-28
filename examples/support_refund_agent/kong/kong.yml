@@ -11,7 +11,7 @@ services:
         paths: ["/stripe"]
         strip_path: true
     plugins:
-      # Stripe's key, from STRIPE_AUTH in .env, only on calls the validation service allowed
+      # Stripe's key, from STRIPE_AUTH in .env, only on calls the ADNA gateway allowed
       - name: env-key
         config:
           key: "{vault://env/stripe-auth}"
@@ -23,21 +23,21 @@ services:
         paths: ["/jira"]
         strip_path: true
     plugins:
-      # Jira's key, from JIRA_AUTH in .env, only on calls the validation service allowed
+      # Jira's key, from JIRA_AUTH in .env, only on calls the ADNA gateway allowed
       - name: env-key
         config:
           key: "{vault://env/jira-auth}"
 
 # The AgentDNA checks, on every route, so no route can skip them
 plugins:
-  - name: agentdna-validation
+  - name: agentdna-gateway
     config:
-      validation_url: http://host.docker.internal:8810
-      gateway_key: "{vault://env/adna-gateway-key}"   # from scripts/register_service.py
+      adna_gateway_url: http://host.docker.internal:8810
+      adna_gateway_key: "{vault://env/adna-gateway-key}"   # from scripts/register_resource_gateway.py
 
   # The person's own credential, from the sealed credential their agent carried,
-  # when the validation service says to use it. Otherwise the route's env-key runs.
+  # when the ADNA gateway says to use it. Otherwise the route's env-key runs.
   - name: sealed-key
     config:
-      gateway_private_key: "{vault://env/gateway-private-key}"
-      validation_url: http://host.docker.internal:8810
+      resource_gateway_private_key: "{vault://env/resource-gateway-private-key}"
+      adna_gateway_url: http://host.docker.internal:8810

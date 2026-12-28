@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop Kong, the validation service, the Stripe MCP server and both agents.
+# Stop Kong, the ADNA gateway, the Stripe MCP server and both agents.
 
 cd "$(dirname "$0")"
 for port in 8810 8811 8812 8813; do

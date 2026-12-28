@@ -1,6 +1,6 @@
 """
 The sealed_credential_upstreams table: which upstream (app) each sealed
-credential is for, recorded the first time it reaches a gateway, so it can only
+credential is for, recorded the first time it reaches a resource gateway, so it can only
 ever go to that app.
 
     sealed_credential_upstreams (sealed_credential_hash TEXT PRIMARY KEY,

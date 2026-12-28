@@ -1,4 +1,4 @@
-"""The validation service: what it says to a gateway on /check and /answered."""
+"""The ADNA gateway: what it says to a resource gateway on /check and /answered."""
 
 import asyncio
 import base64
@@ -25,9 +25,9 @@ from agentdna.http import (
 from agentdna.types import load_workflow
 from starlette.testclient import TestClient
 
-from adna_validation import validator
-from adna_validation.services import SERVICE_KEY_HEADER
-from adna_validation.validator import answered, check, create_app
+from adna_gateway import validator
+from adna_gateway.services import SERVICE_KEY_HEADER
+from adna_gateway.validator import answered, check, create_app
 
 PDF = b"%PDF-1.7\n\xff\xfe\x00\x01 not text"
 
@@ -54,7 +54,7 @@ def agent_call_root_signer(verdict):
 
 
 def agent_call(user, agent, path, data):
-    """The person asks, the agent signs a call: the body a gateway receives."""
+    """The person asks, the agent signs a call: the body a resource gateway receives."""
     task = user.build(
         payload=build_http_call_payload(
             "POST", "/issues", '{"title": "Login bug"}', "application/json"
@@ -195,7 +195,7 @@ def test_validator_forwards_and_signs_binary_bodies(user, agent, second_agent, r
     assert verdict["encoding"] == "base64" and base64.b64decode(verdict["body"]) == PDF
     assert cbac.calls[0]["arguments"] == {"body": f"<binary, {len(PDF)} bytes>"}
 
-    # The gateway sends every app answer as base64: binary stays binary, text is signed as text
+    # The resource gateway sends every app answer as base64: binary stays binary, text is signed as text
     result = asyncio.run(
         answered(
             second_agent,
@@ -263,21 +263,22 @@ def test_validator_signs_nothing_on_a_step_that_is_not_its_own_allowed(
     assert recorded == []
 
 
-def test_validator_answers_over_http(user, agent, second_agent, recorded, gateway):
+def test_validator_answers_over_http(user, agent, second_agent, recorded, resource_gateway):
     client = TestClient(
-        create_app(second_agent, database_url=gateway.database_url), headers=gateway.headers
+        create_app(second_agent, database_url=resource_gateway.database_url),
+        headers=resource_gateway.headers,
     )
     body = agent_call(user, agent, "/notes?day=mon", {})
 
     assert client.get("/health").json() == {"status": "ok"}
 
     verdict = client.post(
-        "/validation/v1/check", json={"path": "/notes?day=mon", "body": body}
+        "/adna-gateway/v1/check", json={"path": "/notes?day=mon", "body": body}
     ).json()
     assert verdict["allowed"]
 
     result = client.post(
-        "/validation/v1/answered",
+        "/adna-gateway/v1/answered",
         json={
             "workflow": verdict["workflow"],
             "status": 200,
@@ -369,7 +370,7 @@ def test_the_app_refusing_the_key_shows_rejected_and_no_headers_means_no_rows(
     assert (server_out["source"], server_out["auth_status"]) == ("server_out", "rejected")
 
 
-def test_the_gateway_stopping_a_call_after_the_yes_records_its_reason(
+def test_the_resource_gateway_stopping_a_call_after_the_yes_records_its_reason(
     user, agent, second_agent, recorded
 ):
     verdict = asyncio.run(
@@ -413,10 +414,10 @@ def test_validator_records_the_credential_row_once_done_with_what_each_check_fou
     ]  # nothing for the unsigned body: no step to file it under
 
 
-def test_check_answers_only_a_registered_gateway_and_records_which_one_asked(
-    user, agent, second_agent, recorded, gateway, check_rows
+def test_check_answers_only_a_registered_resource_gateway_and_records_which_one_asked(
+    user, agent, second_agent, recorded, resource_gateway, check_rows
 ):
-    client = TestClient(create_app(second_agent, database_url=gateway.database_url))
+    client = TestClient(create_app(second_agent, database_url=resource_gateway.database_url))
     call = {
         "path": "/notes?day=mon",
         "body": agent_call(user, agent, "/notes?day=mon", {}),
@@ -424,14 +425,16 @@ def test_check_answers_only_a_registered_gateway_and_records_which_one_asked(
     }
 
     for headers in ({}, {SERVICE_KEY_HEADER: "not-registered"}):
-        answer = client.post("/validation/v1/check", json=call, headers=headers)
+        answer = client.post("/adna-gateway/v1/check", json=call, headers=headers)
         assert answer.status_code == 401
         assert SERVICE_KEY_HEADER in answer.json()["error"]
     assert recorded == [] and check_rows == []  # nothing checked, signed or recorded
 
-    assert client.post("/validation/v1/check", json=call, headers=gateway.headers).json()["allowed"]
+    assert client.post(
+        "/adna-gateway/v1/check", json=call, headers=resource_gateway.headers
+    ).json()["allowed"]
     assert [row["res_info"] for row in check_rows] == [
-        {"name": "Support Kong", "key_hash": gateway.key_hash}
+        {"name": "Support Kong", "key_hash": resource_gateway.key_hash}
     ]
 
 
@@ -447,21 +450,21 @@ def sealed_call(sealing, agent):
     return body, {SEALED_CREDENTIAL_HEADER: headers[SEALED_CREDENTIAL_HEADER]}
 
 
-def check_sealed(second_agent, body, headers, upstream, gateway="Support Kong"):
+def check_sealed(second_agent, body, headers, upstream, resource_gateway="Support Kong"):
     return asyncio.run(
         check(
             second_agent,
             "/stripe/v1/refunds",
             body,
             headers=headers,
-            res_info=ResInfo(name=gateway, key_hash="the-gateway-key-hash"),
-            database_url="postgresql://test/adna_validation",
+            res_info=ResInfo(name=resource_gateway, key_hash="the-adna-gateway-key-hash"),
+            database_url="postgresql://test/adna_gateway",
             upstream=upstream,
         )
     )
 
 
-def test_a_sealed_credential_for_this_call_tells_the_gateway_to_open_it(
+def test_a_sealed_credential_for_this_call_tells_the_resource_gateway_to_open_it(
     agent, second_agent, recorded, sealing
 ):
     body, headers = sealed_call(sealing, agent)
@@ -473,7 +476,7 @@ def test_a_sealed_credential_for_this_call_tells_the_gateway_to_open_it(
     assert "sealed_credential_reason" not in verdict
 
 
-def test_a_sealed_credential_carried_to_another_app_lets_the_call_go_on_with_the_gateways_key(
+def test_a_sealed_credential_carried_to_another_app_lets_the_call_go_on_with_the_resource_gateways_key(
     agent, second_agent, recorded, sealing
 ):
     # Used with Stripe first; the SDK carries it onto a call to Jira too
@@ -491,13 +494,13 @@ def test_a_sealed_credential_carried_to_another_app_lets_the_call_go_on_with_the
     assert recorded == []  # nothing refused
 
 
-def test_a_sealed_credential_for_another_gateway_lets_the_call_go_on(
+def test_a_sealed_credential_for_another_resource_gateway_lets_the_call_go_on(
     agent, second_agent, recorded, sealing
 ):
     body, headers = sealed_call(sealing, agent)
 
     verdict = check_sealed(
-        second_agent, body, headers, "https://api.stripe.com", gateway="Other Kong"
+        second_agent, body, headers, "https://api.stripe.com", resource_gateway="Other Kong"
     )
 
     assert verdict["allowed"] is True
@@ -524,7 +527,7 @@ def test_a_tampered_sealed_credential_refuses_the_whole_call(
     )
 
 
-def test_a_call_with_no_sealed_credential_tells_the_gateway_not_to_open_one(
+def test_a_call_with_no_sealed_credential_tells_the_resource_gateway_not_to_open_one(
     user, agent, second_agent, recorded
 ):
     verdict = asyncio.run(

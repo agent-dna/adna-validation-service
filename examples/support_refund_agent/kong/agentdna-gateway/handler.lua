@@ -1,6 +1,6 @@
--- agentdna-validation: Kong asks the AgentDNA validation service about every
+-- agentdna-gateway: Kong asks the ADNA gateway about every
 -- call that carries a workflow, then does what it says. All AgentDNA work happens
--- in the validation service; this only carries the answers in and out. A call
+-- in the ADNA gateway; this only carries the answers in and out. A call
 -- with no workflow isn't AgentDNA's: it goes on as it would without this plugin.
 -- A body too big to read is refused (413).
 --
@@ -15,7 +15,7 @@
 --   service unreachable or broken -> refuse (fail closed)
 --
 -- A sealed credential (x-agentdna-sealed) is never forwarded to the app, whatever
--- the answer: only the validation service reads it, and only sealed-key opens it.
+-- the answer: only the ADNA gateway reads it, and only sealed-key opens it.
 --
 -- After the app answers (/answered), whatever the answer:
 --   success -> send the caller exactly the body the service returns: the workflow, with the
@@ -28,18 +28,18 @@
 local http = require "resty.http"
 local cjson = require "cjson.safe"
 
-local AgentDNAValidation = { PRIORITY = 900, VERSION = "0.4.0" }
+local AgentDNAGateway = { PRIORITY = 900, VERSION = "0.4.0" }
 
 local SEALED_CREDENTIAL_HEADER = "x-agentdna-sealed"
-local GATEWAY_KEY_HEADER = "X-ADNA-Gateway-Key"
+local ADNA_GATEWAY_KEY_HEADER = "X-ADNA-Gateway-Key"
 
 local function post(conf, path, data)
   local client = http.new()
   client:set_timeout(conf.timeout)
-  local reply, err = client:request_uri(conf.validation_url .. path, {
+  local reply, err = client:request_uri(conf.adna_gateway_url .. path, {
     method = "POST",
     body = cjson.encode(data),
-    headers = { ["Content-Type"] = "application/json", [GATEWAY_KEY_HEADER] = conf.gateway_key },
+    headers = { ["Content-Type"] = "application/json", [ADNA_GATEWAY_KEY_HEADER] = conf.adna_gateway_key },
   })
   if not reply or reply.status ~= 200 then
     return nil, err or ("status " .. reply.status)
@@ -56,7 +56,7 @@ local function upstream_of_route()
   return (service.protocol or "http") .. "://" .. service.host .. ":" .. (service.port or "")
 end
 
-function AgentDNAValidation:access(conf)
+function AgentDNAGateway:access(conf)
   -- What the caller sent, read before the sealed credential is taken off: in Kong,
   -- taking a header off the call to the app takes it off the caller's request too
   local caller_headers = kong.request.get_headers()
@@ -74,7 +74,7 @@ function AgentDNAValidation:access(conf)
 
   local body, err = kong.request.get_raw_body()
   if not body then  -- bigger than nginx_http_client_body_buffer_size
-    return kong.response.exit(413, { error = "the call is too big for the gateway: " .. (err or "") })
+    return kong.response.exit(413, { error = "the call is too big for the resource gateway: " .. (err or "") })
   end
 
   local data = cjson.decode(body)
@@ -82,14 +82,14 @@ function AgentDNAValidation:access(conf)
     return  -- no workflow: not an AgentDNA call, so the route's own settings decide
   end
 
-  local verdict = post(conf, "/validation/v1/check", {
+  local verdict = post(conf, "/adna-gateway/v1/check", {
     path = path,
     body = body,
     headers = caller_headers,              -- what the caller sent: for the credential row, and its sealed credential
     upstream = upstream_of_route(),        -- the app the call goes to, for a sealed credential
   })
   if not verdict then
-    return kong.response.exit(503, { error = "the AgentDNA validation service did not answer" })
+    return kong.response.exit(503, { error = "the ADNA gateway did not answer" })
   end
   if verdict.allowed ~= true then
     return kong.response.exit(verdict.status, { error = verdict.reason, code = verdict.code })
@@ -122,12 +122,12 @@ function AgentDNAValidation:access(conf)
   end
 end
 
-function AgentDNAValidation:response(conf)
+function AgentDNAGateway:response(conf)
   if not kong.ctx.plugin.workflow then
     return
   end
 
-  local result, err = post(conf, "/validation/v1/answered", {
+  local result, err = post(conf, "/adna-gateway/v1/answered", {
     workflow = kong.ctx.plugin.workflow,
     status = kong.service.response.get_status(),
     content_type = kong.service.response.get_header("Content-Type") or "",
@@ -142,8 +142,8 @@ function AgentDNAValidation:response(conf)
     return kong.response.exit(kong.service.response.get_status(), cjson.encode(result.body),
                               { ["Content-Type"] = "application/json" })
   elseif not result then
-    kong.log.err("agentdna-validation: /answered failed, the app's answer passes through unsigned: ", err)
+    kong.log.err("agentdna-gateway: /answered failed, the app's answer passes through unsigned: ", err)
   end
 end
 
-return AgentDNAValidation
+return AgentDNAGateway

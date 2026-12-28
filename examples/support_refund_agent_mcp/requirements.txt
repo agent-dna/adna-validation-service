@@ -9,4 +9,4 @@ langchain-google-genai>=2.0.0
 python-dotenv>=1.0.0
 starlette
 
--e ../..  # adna-validation-service, and the AgentDNA SDK it depends on
+-e ../..  # adna-gateway, and the AgentDNA SDK it depends on
