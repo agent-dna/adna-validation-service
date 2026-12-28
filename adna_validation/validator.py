@@ -19,14 +19,21 @@ Every gateway is registered (scripts/register_service.py) and sends its key on /
                    "upstream": "https://api.github.com"}                   # the app the call goes to
 
 A call that carries a sealed credential (x-agentdna-sealed in headers) has it
-checked right after GRADE (sealed_credentials.py): sealed to this gateway, not
-expired, for this intent, signed by its person, and only ever for one app,
-upstream. Only on a yes may the gateway open it and put it on the call.
+checked right after GRADE (sealed_credentials.py). Tampered with: the call is
+refused, code 2201. Genuine but not for this call (another app, another gateway,
+expired): the call goes on, with "use_sealed_credential": false. Every yes says
+which, so the gateway follows one flag:
+
+    "use_sealed_credential": true    open the sealed credential, put it on Authorization
+    "use_sealed_credential": false   use the route's own key (IBS, a vault, ...), as
+                                     without AgentDNA; "sealed_credential_reason" says why
+
+Either way, never forward x-agentdna-sealed to the app.
 
 and gets back a yes:
 
     {"allowed": true, "method": "POST", "path": "...", "content_type": "...", "body": "...", "encoding": "",
-     "workflow": "...", "run_id": "...", "signer_did": "..."}
+     "workflow": "...", "run_id": "...", "signer_did": "...", "use_sealed_credential": false}
 
 Forward method, path, content_type and body to the app, never the request's
 own, and keep workflow (it ends in the service's signed "allowed"). If encoding is
@@ -64,7 +71,8 @@ AgentDNA's: the gateway handles them as it would without AgentDNA.
 
 and gets back a yes:
 
-    {"allowed": true, "body": "<the tools/call to forward>", "workflow": "...", "run_id": "..."}
+    {"allowed": true, "body": "<the tools/call to forward>", "workflow": "...", "run_id": "...",
+     "use_sealed_credential": false}
 
 Forward body to the MCP server (the agent's tools/call without its signed
 workflow), and keep workflow. Or a no, as on /check: answer the caller with that status.
@@ -137,7 +145,11 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from adna_validation import cbac
-from adna_validation.sealed_credentials import check_sealed_credential, find_sealed_credential
+from adna_validation.sealed_credentials import (
+    SealedCredentialVerdict,
+    check_sealed_credential,
+    find_sealed_credential,
+)
 from adna_validation.services import SERVICE_KEY_HEADER, find_service
 
 API_PREFIX = "/validation/v1"
@@ -298,8 +310,9 @@ async def check(
         workflow = signed_request.workflow
 
         # Sealed credential: right after GRADE, when the call carries one
+        sealed_credential_verdict = None
         if sealed_credential is not None:
-            refused = await _run_sealed_credential_check(
+            sealed_credential_verdict = await _run_sealed_credential_check(
                 adna_validation_service_identity,
                 sealed_credential,
                 workflow,
@@ -308,8 +321,13 @@ async def check(
                 database_url,
                 checks,
             )
-            if refused:
-                return refused
+            if sealed_credential_verdict.refuse_call:
+                return await _record_refusal(
+                    adna_validation_service_identity,
+                    workflow,
+                    sealed_credential_verdict.reason,
+                    SEALED_CREDENTIAL_REFUSED,
+                )
 
         # Safelist and CBAC
         refused = await _run_safelist_and_cbac(
@@ -343,6 +361,7 @@ async def check(
             # (/user-auth/v1/token or /check), which checks the signer is that run's person
             "run_id": workflow.get_root_envelope().run_id,
             "signer_did": workflow.get_root_envelope().from_,
+            **_sealed_credential_answer(sealed_credential_verdict),
         }
     finally:
         if opened and headers is not None:
@@ -454,8 +473,9 @@ async def mcp_check(
         checks[CHECK_GRADE] = Check(CHECK_GRADE, CHECK_PASSED)
 
         # Sealed credential: right after GRADE, when the call carries one
+        sealed_credential_verdict = None
         if sealed_credential is not None:
-            refused = await _run_sealed_credential_check(
+            sealed_credential_verdict = await _run_sealed_credential_check(
                 adna_validation_service_identity,
                 sealed_credential,
                 workflow,
@@ -464,8 +484,13 @@ async def mcp_check(
                 database_url,
                 checks,
             )
-            if refused:
-                return refused
+            if sealed_credential_verdict.refuse_call:
+                return await _record_refusal(
+                    adna_validation_service_identity,
+                    workflow,
+                    sealed_credential_verdict.reason,
+                    SEALED_CREDENTIAL_REFUSED,
+                )
 
         # Safelist and CBAC
         refused = await _run_safelist_and_cbac(
@@ -491,6 +516,7 @@ async def mcp_check(
             "body": json.dumps(_strip_workflow(request)),
             "workflow": allowed.serialize(),
             "run_id": workflow.get_root_envelope().run_id,  # the person's run: a gateway can fetch keys for it
+            **_sealed_credential_answer(sealed_credential_verdict),
         }
     finally:
         if headers is not None:
@@ -592,15 +618,14 @@ async def _run_sealed_credential_check(
     upstream: str | None,
     database_url: str | None,
     checks: dict[str, Check],
-) -> dict | None:
+) -> SealedCredentialVerdict:
     """
-    The sealed credential check, the same for a REST call and a tools/call. A
-    refusal (signed and recorded, code 2201), or None. checks: where its result
-    goes, for the credential row.
+    The sealed credential check, the same for a REST call and a tools/call
+    (sealed_credentials.py). checks: where its result goes, for the credential row.
     """
-    # 1. The check itself (sealed_credentials.py). It can't run: a refusal too, never a yes.
+    # 1. The check itself. It can't run (the database is down, say): not used, never a yes.
     try:
-        reason = await check_sealed_credential(
+        verdict = await check_sealed_credential(
             adna_validation_service_identity,
             sealed_credential,
             workflow,
@@ -609,18 +634,35 @@ async def _run_sealed_credential_check(
             database_url,
         )
     except Exception as error:
-        reason = f"could not check the sealed credential: {error}"
-
-    # 2. A no: signed onto the workflow and recorded, as every refusal is
-    if reason is not None:
-        checks[CHECK_SEALED_CREDENTIAL] = Check(CHECK_SEALED_CREDENTIAL, CHECK_FAILED, reason)
-        return await _record_refusal(
-            adna_validation_service_identity, workflow, reason, SEALED_CREDENTIAL_REFUSED
+        verdict = SealedCredentialVerdict.not_usable(
+            f"could not check the sealed credential: {error}"
         )
 
-    # 3. A yes
-    checks[CHECK_SEALED_CREDENTIAL] = Check(CHECK_SEALED_CREDENTIAL, CHECK_PASSED)
-    return None
+    # 2. On the credential row: passed, or failed with why (tampered, or not for this call)
+    if verdict.use:
+        checks[CHECK_SEALED_CREDENTIAL] = Check(CHECK_SEALED_CREDENTIAL, CHECK_PASSED)
+    else:
+        checks[CHECK_SEALED_CREDENTIAL] = Check(
+            CHECK_SEALED_CREDENTIAL, CHECK_FAILED, verdict.reason
+        )
+    return verdict
+
+
+def _sealed_credential_answer(verdict: SealedCredentialVerdict | None) -> dict:
+    """
+    What a yes tells the gateway about the sealed credential. Always the flag,
+    so the gateway follows it without looking for the header itself.
+    """
+    # 1. No sealed credential on the call: nothing to open
+    if verdict is None:
+        return {"use_sealed_credential": False}
+
+    # 2. Not for this call: the gateway uses the route's own key
+    if not verdict.use:
+        return {"use_sealed_credential": False, "sealed_credential_reason": verdict.reason}
+
+    # 3. For this call: the gateway opens it
+    return {"use_sealed_credential": True}
 
 
 async def _run_safelist_and_cbac(

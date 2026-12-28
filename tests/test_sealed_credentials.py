@@ -1,6 +1,8 @@
 """
-The sealed credential check, right after GRADE: sealed to this gateway, not
-expired, for this intent, signed by its person, and only ever for one app.
+The sealed credential check, right after GRADE. Tampered with (unreadable, from
+another intent, not signed by its person): the call is refused. Genuine but not
+for this call (another gateway, expired, another app): the call goes on, and the
+gateway uses its own key. Otherwise the gateway opens it.
 
 Real sealed credentials, sealed by the SDK. The database (registered kids, first
 uses) and the person's public key lookup are kept here instead.
@@ -20,13 +22,11 @@ from agentdna.auth.evidence import (
     CHECK_PASSED,
     CHECK_SAFELIST,
     CHECK_SEALED_CREDENTIAL,
-    CHECK_SKIPPED,
     Check,
     ResInfo,
 )
 from agentdna.auth.outgoing_sealing import intent_root_for
 from agentdna.auth.sealing import seal_credential
-from agentdna.error import SEALED_CREDENTIAL_REFUSED
 from joserfc.jwk import ECKey
 
 from adna_validation import sealed_credentials as sealed_credential_check
@@ -34,6 +34,7 @@ from adna_validation import validator
 from adna_validation.db import sealed_credentials as sealed_credential_upstreams
 from adna_validation.db import services
 from adna_validation.sealed_credentials import (
+    SealedCredentialVerdict,
     check_sealed_credential,
     find_sealed_credential,
     hash_sealed_credential,
@@ -155,134 +156,158 @@ def run_check(
     )
 
 
+USE = SealedCredentialVerdict.passed()
+
+
+def not_usable(reason):
+    return SealedCredentialVerdict.not_usable(reason)
+
+
+def tampered(reason):
+    return SealedCredentialVerdict.tampered(reason)
+
+
 # A sealed credential that passes
 
 
-def test_a_sealed_credential_for_this_gateway_intent_and_person_passes(
+def test_a_sealed_credential_for_this_gateway_intent_and_person_is_used(
     service_identity, gateway_key, database, signed_by
 ):
     sealed_credential = seal(gateway_key)
 
-    assert run_check(service_identity, sealed_credential) is None
+    assert run_check(service_identity, sealed_credential) == USE
     # Its first use recorded the app it is for, by its hash
     assert database == {hash_sealed_credential(sealed_credential): STRIPE}
 
 
-# Each refusal, in the order the checks run
+# Tampered with: the whole call is refused
 
 
-def test_not_a_sealed_credential_is_refused(service_identity, database, signed_by):
-    assert run_check(service_identity, "Bearer a-plain-token") == "not a sealed credential"
-
-
-def test_a_sealed_credential_for_another_gateway_is_refused(
-    service_identity, gateway_key, database, signed_by
-):
-    # Sealed to Support Kong (gw-1), shown to Other Kong (gw-2)
-    assert (
-        run_check(service_identity, seal(gateway_key), res_info=ANOTHER_GATEWAY)
-        == "the sealed credential was sealed for another gateway"
+def test_not_a_sealed_credential_is_tampering(service_identity, database, signed_by):
+    assert run_check(service_identity, "Bearer a-plain-token") == tampered(
+        "not a sealed credential"
     )
 
 
-def test_a_kid_no_gateway_registered_is_refused(service_identity, gateway_key, database, signed_by):
-    assert (
-        run_check(service_identity, seal(gateway_key, kid="gw-unknown"))
-        == "the sealed credential was sealed for another gateway"
-    )
-
-
-def test_an_expired_sealed_credential_is_refused(
+def test_a_sealed_credential_from_another_intent_is_tampering(
     service_identity, gateway_key, database, signed_by
 ):
-    expired = seal(gateway_key, exp=int(time.time()) - 1)
-    assert run_check(service_identity, expired) == "the sealed credential has expired"
-
-
-def test_a_sealed_credential_with_no_expiry_time_is_refused(
-    service_identity, gateway_key, database, signed_by
-):
-    assert (
-        run_check(service_identity, seal(gateway_key, exp="tomorrow"))
-        == "the sealed credential has no expiry time"
-    )
-
-
-def test_a_sealed_credential_from_another_intent_is_refused(
-    service_identity, gateway_key, database, signed_by
-):
-    # Sealed for another intent, carried onto Priya's
+    # Sealed for another intent, moved onto Priya's
     from_another_intent = seal(gateway_key, root_step_signature="another-intents-root-step")
-    assert (
-        run_check(service_identity, from_another_intent)
-        == "the sealed credential belongs to another intent"
+    assert run_check(service_identity, from_another_intent) == tampered(
+        "the sealed credential belongs to another intent"
     )
 
 
-def test_a_sealed_credential_not_signed_by_the_intents_person_is_refused(
+def test_a_sealed_credential_not_signed_by_the_intents_person_is_tampering(
     service_identity, gateway_key, database, signed_by
 ):
     # A rogue agent sealed its own token into Priya's intent
-    assert (
-        run_check(service_identity, seal(gateway_key, signature="rogues-signature"))
-        == "the sealed credential is not signed by the intent's person"
+    assert run_check(service_identity, seal(gateway_key, signature="rogues-signature")) == (
+        tampered("the sealed credential is not signed by the intent's person")
+    )
+
+
+def test_tampering_is_found_before_anything_else_is_wrong(
+    service_identity, gateway_key, database, signed_by
+):
+    # Forged, and also for another gateway and expired: called forged
+    forged = seal(
+        gateway_key, signature="rogues-signature", kid="gw-unknown", exp=int(time.time()) - 1
+    )
+    assert run_check(service_identity, forged).refuse_call
+    assert database == {}
+
+
+# Genuine, but not for this call: the call goes on, with the gateway's own key
+
+
+def test_a_sealed_credential_for_another_gateway_is_not_used(
+    service_identity, gateway_key, database, signed_by
+):
+    # Sealed to Support Kong (gw-1), carried to Other Kong (gw-2)
+    assert run_check(service_identity, seal(gateway_key), res_info=ANOTHER_GATEWAY) == (
+        not_usable("the sealed credential was sealed for another gateway")
+    )
+
+
+def test_a_kid_no_gateway_registered_is_not_used(
+    service_identity, gateway_key, database, signed_by
+):
+    assert run_check(service_identity, seal(gateway_key, kid="gw-unknown")) == not_usable(
+        "the sealed credential was sealed for another gateway"
+    )
+
+
+def test_an_expired_sealed_credential_is_not_used(
+    service_identity, gateway_key, database, signed_by
+):
+    expired = seal(gateway_key, exp=int(time.time()) - 1)
+    assert run_check(service_identity, expired) == not_usable("the sealed credential has expired")
+
+
+def test_a_sealed_credential_with_no_expiry_time_is_not_used(
+    service_identity, gateway_key, database, signed_by
+):
+    assert run_check(service_identity, seal(gateway_key, exp="tomorrow")) == not_usable(
+        "the sealed credential has no expiry time"
     )
 
 
 @pytest.mark.parametrize("upstream", [None, "", "api.stripe.com", "ftp://api.stripe.com"])
-def test_a_call_with_no_upstream_is_refused(
+def test_a_call_with_no_upstream_does_not_use_it(
     service_identity, gateway_key, database, signed_by, upstream
 ):
-    assert run_check(service_identity, seal(gateway_key), upstream=upstream) == (
+    assert run_check(service_identity, seal(gateway_key), upstream=upstream) == not_usable(
         "the gateway did not say which app the call goes to (upstream)"
     )
     assert database == {}  # nothing recorded: there was no app to record
 
 
-def test_without_the_gateways_registration_nothing_is_checked(
+def test_without_the_gateways_registration_it_is_not_used(
     service_identity, gateway_key, database, signed_by
 ):
     reason = "the service can't check a sealed credential without the gateway's registration"
-    assert run_check(service_identity, seal(gateway_key), res_info=None) == reason
-    assert run_check(service_identity, seal(gateway_key), database_url=None) == reason
+    assert run_check(service_identity, seal(gateway_key), res_info=None) == not_usable(reason)
+    assert run_check(service_identity, seal(gateway_key), database_url=None) == not_usable(reason)
 
 
 # aud: a sealed credential that names its app
 
 
-def test_a_sealed_credential_that_names_its_app_goes_only_there(
+def test_a_sealed_credential_that_names_its_app_is_only_used_there(
     service_identity, gateway_key, database, signed_by
 ):
     for_stripe = seal(gateway_key, aud=STRIPE)
 
-    assert run_check(service_identity, for_stripe, upstream=JIRA) == (
+    assert run_check(service_identity, for_stripe, upstream=JIRA) == not_usable(
         f"the sealed credential is for {STRIPE}, not {JIRA}"
     )
-    assert database == {}  # refused before its first use was recorded
-    assert run_check(service_identity, for_stripe, upstream=STRIPE) is None
+    assert database == {}  # not used, so its first use isn't recorded
+    assert run_check(service_identity, for_stripe, upstream=STRIPE) == USE
 
 
 # First use: from any hop, and then only that app
 
 
-def test_after_its_first_use_a_sealed_credential_only_goes_to_the_same_app(
+def test_after_its_first_use_a_sealed_credential_is_only_used_for_the_same_app(
     service_identity, gateway_key, database, signed_by
 ):
     sealed_credential = seal(gateway_key)
 
     # 1. First use, from any hop: Stripe is recorded
-    assert run_check(service_identity, sealed_credential, upstream=STRIPE) is None
+    assert run_check(service_identity, sealed_credential, upstream=STRIPE) == USE
 
-    # 2. Stripe again, however the gateway spells it: passes
+    # 2. Stripe again, however the gateway spells it: used
     assert (
         run_check(
             service_identity, sealed_credential, upstream="HTTPS://API.Stripe.com:443/v1/refunds"
         )
-        is None
+        == USE
     )
 
-    # 3. Another app: refused, and Stripe stays recorded
-    assert run_check(service_identity, sealed_credential, upstream=JIRA) == (
+    # 3. Carried onto a call to Jira, as the SDK does: not used, the call goes on
+    assert run_check(service_identity, sealed_credential, upstream=JIRA) == not_usable(
         f"the sealed credential is for {STRIPE}, where it was first used, not {JIRA}"
     )
     assert database == {hash_sealed_credential(sealed_credential): STRIPE}
@@ -294,8 +319,8 @@ def test_each_sealed_credential_records_its_own_first_use(
     for_stripe = seal(gateway_key)
     for_jira = seal(gateway_key)
 
-    assert run_check(service_identity, for_stripe, upstream=STRIPE) is None
-    assert run_check(service_identity, for_jira, upstream=JIRA) is None
+    assert run_check(service_identity, for_stripe, upstream=STRIPE) == USE
+    assert run_check(service_identity, for_jira, upstream=JIRA) == USE
 
 
 # Finding it, and comparing apps
@@ -330,7 +355,7 @@ def test_an_app_is_compared_by_its_origin(url, origin):
     assert origin_of(url) == origin
 
 
-# In the validator: right after GRADE, and on the credential row
+# In the validator: on the credential row, and what the gateway is told
 
 
 def test_the_sealed_credential_check_is_on_the_row_only_when_there_is_one():
@@ -343,71 +368,47 @@ def test_the_sealed_credential_check_is_on_the_row_only_when_there_is_one():
     ]
 
 
-@pytest.fixture
-def refusals(monkeypatch):
-    """Refusals signed onto the workflow and recorded, kept here instead."""
-    recorded_refusals = []
-    monkeypatch.setattr(
-        validator,
-        "record_failure",
-        lambda identity, workflow, reason, code: recorded_refusals.append((reason, code)),
-    )
-    return recorded_refusals
-
-
-def test_a_refused_sealed_credential_is_signed_recorded_and_on_the_row(
-    service_identity, gateway_key, database, signed_by, refusals
-):
-    checks = validator._skipped_checks(has_sealed_credential=True)
-
-    refused = asyncio.run(
+def run_sealed_credential_check(service_identity, sealed_credential, checks, res_info=GATEWAY):
+    return asyncio.run(
         validator._run_sealed_credential_check(
             service_identity,
-            seal(gateway_key),
+            sealed_credential,
             priyas_workflow(),
-            ANOTHER_GATEWAY,
+            res_info,
             STRIPE,
             DATABASE_URL,
             checks,
         )
     )
 
-    reason = "the sealed credential was sealed for another gateway"
-    assert refused == {
-        "allowed": False,
-        "status": 403,
-        "reason": reason,
-        "code": SEALED_CREDENTIAL_REFUSED,
-    }
-    assert refusals == [(reason, SEALED_CREDENTIAL_REFUSED)]
-    assert checks[CHECK_SEALED_CREDENTIAL] == Check(CHECK_SEALED_CREDENTIAL, CHECK_FAILED, reason)
-    assert checks[CHECK_SAFELIST] == Check(CHECK_SAFELIST, CHECK_SKIPPED)  # the rest don't run
 
-
-def test_a_passing_sealed_credential_is_on_the_row(
-    service_identity, gateway_key, database, signed_by, refusals
+def test_a_used_sealed_credential_passes_on_the_row(
+    service_identity, gateway_key, database, signed_by
 ):
     checks = validator._skipped_checks(has_sealed_credential=True)
 
-    refused = asyncio.run(
-        validator._run_sealed_credential_check(
-            service_identity,
-            seal(gateway_key),
-            priyas_workflow(),
-            GATEWAY,
-            STRIPE,
-            DATABASE_URL,
-            checks,
-        )
-    )
+    verdict = run_sealed_credential_check(service_identity, seal(gateway_key), checks)
 
-    assert refused is None
-    assert refusals == []
+    assert verdict == USE
     assert checks[CHECK_SEALED_CREDENTIAL] == Check(CHECK_SEALED_CREDENTIAL, CHECK_PASSED)
 
 
-def test_a_sealed_credential_that_cant_be_checked_is_refused_never_allowed(
-    service_identity, gateway_key, monkeypatch, signed_by, refusals
+def test_a_sealed_credential_not_for_this_call_fails_on_the_row_but_the_checks_go_on(
+    service_identity, gateway_key, database, signed_by
+):
+    checks = validator._skipped_checks(has_sealed_credential=True)
+
+    verdict = run_sealed_credential_check(
+        service_identity, seal(gateway_key), checks, res_info=ANOTHER_GATEWAY
+    )
+
+    reason = "the sealed credential was sealed for another gateway"
+    assert verdict == not_usable(reason)
+    assert checks[CHECK_SEALED_CREDENTIAL] == Check(CHECK_SEALED_CREDENTIAL, CHECK_FAILED, reason)
+
+
+def test_a_sealed_credential_that_cant_be_checked_is_not_used_never_used(
+    service_identity, gateway_key, monkeypatch, signed_by
 ):
     # The database is down
     async def get_gateway_kids(database_url, name):
@@ -416,19 +417,27 @@ def test_a_sealed_credential_that_cant_be_checked_is_refused_never_allowed(
     monkeypatch.setattr(services, "get_gateway_kids", get_gateway_kids)
     checks = validator._skipped_checks(has_sealed_credential=True)
 
-    refused = asyncio.run(
-        validator._run_sealed_credential_check(
-            service_identity,
-            seal(gateway_key),
-            priyas_workflow(),
-            GATEWAY,
-            STRIPE,
-            DATABASE_URL,
-            checks,
-        )
-    )
+    verdict = run_sealed_credential_check(service_identity, seal(gateway_key), checks)
 
     reason = "could not check the sealed credential: database unreachable"
-    assert refused["allowed"] is False
-    assert refused["code"] == SEALED_CREDENTIAL_REFUSED
+    assert verdict == not_usable(reason)
     assert checks[CHECK_SEALED_CREDENTIAL] == Check(CHECK_SEALED_CREDENTIAL, CHECK_FAILED, reason)
+
+
+@pytest.mark.parametrize(
+    "verdict, answer",
+    [
+        (None, {"use_sealed_credential": False}),
+        (SealedCredentialVerdict.passed(), {"use_sealed_credential": True}),
+        (
+            SealedCredentialVerdict.not_usable("the sealed credential has expired"),
+            {
+                "use_sealed_credential": False,
+                "sealed_credential_reason": "the sealed credential has expired",
+            },
+        ),
+    ],
+    ids=["no sealed credential", "used", "not for this call"],
+)
+def test_the_gateway_is_told_whether_to_open_it(verdict, answer):
+    assert validator._sealed_credential_answer(verdict) == answer
