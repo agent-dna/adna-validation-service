@@ -115,7 +115,7 @@ def seal(
     sealed_credential = seal_credential(
         header_value="Bearer sk_live_priyas-stripe-key",
         intent_root=intent_root_for(root_step_signature),
-        gateway_public_key=gateway_key.as_dict(private=False),
+        resource_gateway_public_key=gateway_key.as_dict(private=False),
         lifetime_seconds=300,
         sign_as_person=lambda message: signature,
     )

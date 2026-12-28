@@ -168,9 +168,13 @@ def sealing(monkeypatch):
     """
     gateway_key = ECKey.generate_key("P-256", parameters={"kid": "gw-1"})
 
-    # The SDK seals to the gateway set for the whole process; put it back after the test
-    monkeypatch.setattr(configuration, "_gateway_public_key", configuration.gateway_public_key())
-    agentdna.configure(gateway_public_key=gateway_key.as_dict(private=False))
+    # The SDK seals to the resource gateway set for the whole process; put it back after the test
+    monkeypatch.setattr(
+        configuration,
+        "_resource_gateway_public_key",
+        configuration.resource_gateway_public_key(),
+    )
+    agentdna.configure(resource_gateway_public_key=gateway_key.as_dict(private=False))
     person = AgentDNA(
         name=f"user-test-{secrets.token_hex(8)}",
         type=ACTOR_TYPE_USER,
