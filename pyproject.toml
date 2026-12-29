@@ -19,7 +19,7 @@ authors = [
 
 dependencies = [
   # Signed HTTP calls: agentdna PR #83. Pinned to its branch until it is released.
-  "agent-dna>=0.7.0",
+  "agent-dna>=0.8.0b1",
   "psycopg[binary]>=3.2",
   "python-dotenv>=1.0.0",
   "requests>=2.0.0",

@@ -41,7 +41,6 @@ agent = AgentDNA(
     type="agent",
     api_key=os.environ["AGENTDNA_API_KEY"],
     provenance_layer_url=os.environ["PROVENANCE_LAYER_URL"],
-    admin_server_url=os.environ["ADMIN_SERVER_URL"],
     agent_policy_file=Path(__file__).parent
     / "policies"
     / "support_agent.md",  # what it may do, for CBAC

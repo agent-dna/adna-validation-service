@@ -17,7 +17,7 @@ from dotenv import dotenv_values
 
 ENV_FILE = ".env"
 REQUIRED = (
-    "AGENTDNA_API_KEY",
+    "ADMIN_SERVICE_KEY",
     "PROVENANCE_LAYER_URL",
     "ADNA_VALIDATION_SERVICE_IDENTITY",
     "DATABASE_URL",
@@ -30,7 +30,7 @@ class SettingsError(Exception):
 
 @dataclass(frozen=True)
 class Settings:
-    api_key: str
+    admin_service_key: str  # registers the service as an admin service
     provenance_layer_url: str
     adna_validation_service_identity: str  # the name of the service's AgentDNA identity
     database_url: str  # Postgres: the registered services (services.py)
@@ -52,7 +52,7 @@ def load_settings(env_file: Path) -> Settings:
         raise SettingsError(f"{env_file}: set {', '.join(missing)}")
 
     defaults = Settings(
-        api_key="",
+        admin_service_key="",
         provenance_layer_url="",
         adna_validation_service_identity="",
         database_url="",
@@ -69,7 +69,7 @@ def load_settings(env_file: Path) -> Settings:
         raise SettingsError(f"{env_file}: set CBAC_KEY, or CBAC_ENABLED=false")
 
     return Settings(
-        api_key=values["AGENTDNA_API_KEY"],
+        admin_service_key=values["ADMIN_SERVICE_KEY"],
         provenance_layer_url=values["PROVENANCE_LAYER_URL"],
         adna_validation_service_identity=values["ADNA_VALIDATION_SERVICE_IDENTITY"],
         database_url=values["DATABASE_URL"],
@@ -84,6 +84,7 @@ def load_settings(env_file: Path) -> Settings:
 def main() -> None:
     import uvicorn
     from agentdna.core import AgentDNA
+    from agentdna.types import ACTOR_TYPE_ADMIN_GATEWAY
     from dotenv import load_dotenv
 
     from adna_validation.validator import create_app
@@ -97,8 +98,8 @@ def main() -> None:
 
     adna_validation_service_identity = AgentDNA(
         name=settings.adna_validation_service_identity,
-        type="tool",
-        api_key=settings.api_key,
+        type=ACTOR_TYPE_ADMIN_GATEWAY,
+        admin_service_key=settings.admin_service_key,
         provenance_layer_url=settings.provenance_layer_url,
     )
     app = create_app(

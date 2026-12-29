@@ -362,7 +362,7 @@ def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_fou
     def failed(check_type, answer):  # its message is the reason the gateway was given
         return (check_type, "failed", answer["reason"])
 
-    grade, safelist, cbac = (
+    grade, safelist, cbac_passed = (
         ("grade", "passed", ""),
         ("safelist", "passed", ""),
         ("cbac", "passed", ""),
@@ -388,7 +388,7 @@ def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_fou
     intent_id = validator._parse_tools_call(body)[1].id
     assert [row["intent_id"] for row in check_rows] == [intent_id] * 7
     assert [row["checks"] for row in check_rows] == [  # in the order they ran
-        [grade, safelist, cbac],
+        [grade, safelist, cbac_passed],
         [grade, safelist, ("cbac", "disabled", "")],  # CBAC off
         [grade, safelist, failed("cbac", denied)],
         [

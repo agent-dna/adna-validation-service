@@ -744,14 +744,14 @@ async def _record_refusal(
 
 
 def _fetch_denylist(provenance_url: str, actor_ids: list[str]) -> list[str]:
-    """The actors the admin server has not safelisted: the same request as the MCP server's."""
+    """The actors the provenance layer has not safelisted: the same request as the MCP server's."""
     response = requests.post(
         urljoin(provenance_url, "/core/v1/admin/safelist"), json={"dids": actor_ids}, timeout=30
     )
     response.raise_for_status()
     answer = response.json()
     if not answer["status"]:
-        raise RuntimeError("the admin server could not check the safelist")
+        raise RuntimeError("the provenance layer could not check the safelist")
     return answer["data"]["denylist"]
 
 

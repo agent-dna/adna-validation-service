@@ -55,14 +55,14 @@ pip install -r requirements.txt
 python make_payment.py        # prints STRIPE_PAYMENT_INTENT=pi_...
 ```
 
-5. Start everything once (see [Run](#run)). Each identity registers on its first start, and prints its ID (in `logs/`, and when you run `support_lead.py`). Whitelist the Support Agent, the Payments Agent, the validation service and the support lead on the AgentDNA admin server: until then, the validation service refuses their calls.
+5. Start everything once (see [Run](#run)). Each identity registers on its first start, and prints its ID (in `logs/`, and when you run `support_lead.py`). Safelist the Support Agent, the Payments Agent, the validation service and the support lead on the provenance layer: until then, the validation service refuses their calls.
 
 ### Environment variables
 
 | Variable | Description |
 |---|---|
 | `AGENTDNA_API_KEY` | Your AgentDNA API key. Required. |
-| `PROVENANCE_LAYER_URL`, `ADMIN_SERVER_URL` | The AgentDNA services. The defaults in `.env.example` are production. |
+| `PROVENANCE_LAYER_URL` | The AgentDNA provenance layer. The default in `.env.example` is production. |
 | `CBAC_URL`, `CBAC_ENABLED` | The CBAC service the validation service asks whether each call fits what the support lead asked, and whether it asks at all (`true` or `false`, default `true`). |
 | `SUPPORT_LEAD_NAME`, `SUPPORT_AGENT_NAME`, `PAYMENTS_AGENT_NAME`, `ADNA_VALIDATION_SERVICE_IDENTITY` | The identities' names. |
 | `LLM_BACKEND` | `ollama`, `openai` or `gemini`, with `OLLAMA_MODEL`, `OPENAI_API_KEY` or `GOOGLE_API_KEY`, as in the other examples. |

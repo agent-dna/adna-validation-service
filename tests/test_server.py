@@ -7,7 +7,7 @@ import pytest
 from adna_validation import server
 
 REQUIRED = """
-AGENTDNA_API_KEY=key
+ADMIN_SERVICE_KEY=the-admin-service-key
 PROVENANCE_LAYER_URL=https://provenance.example
 ADNA_VALIDATION_SERVICE_IDENTITY=Validation Service
 DATABASE_URL=postgresql://adna@db.example/adna_validation
@@ -40,7 +40,7 @@ def test_each_required_setting_must_be_set(tmp_path, missing):
 
 def test_defaults(tmp_path):
     assert server.load_settings(env_file(tmp_path, REQUIRED)) == server.Settings(
-        api_key="key",
+        admin_service_key="the-admin-service-key",
         provenance_layer_url="https://provenance.example",
         adna_validation_service_identity="Validation Service",
         database_url="postgresql://adna@db.example/adna_validation",
@@ -58,7 +58,7 @@ def test_every_setting_from_the_file(tmp_path):
     )
 
     assert server.load_settings(env_file(tmp_path, text)) == server.Settings(
-        api_key="key",
+        admin_service_key="the-admin-service-key",
         provenance_layer_url="https://provenance.example",
         adna_validation_service_identity="Validation Service",
         database_url="postgresql://adna@db.example/adna_validation",
