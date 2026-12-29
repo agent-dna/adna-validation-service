@@ -29,7 +29,7 @@ Every setting comes from the `.env` file in the current directory, and only from
 |---|---|
 | `ADMIN_SERVICE_KEY`, `PROVENANCE_LAYER_URL` | Required. The ADNA Gateway registers with the provenance layer as an admin service (`admin:gateway`) using this key. |
 | `ADNA_GATEWAY_IDENTITY` | Required. The name of the ADNA Gateway's AgentDNA identity. |
-| `DATABASE_URL` | Required. Postgres, with the registered Services. [docker-compose.yml](docker-compose.yml) runs one locally. |
+| `DATABASE_URL` | Required. Postgres, with the registered Services. [docker-compose.yml](docker-compose.yml) runs one locally. The ADNA Gateway creates its tables at start if they're missing, and doesn't start if it can't reach the database. |
 | `HOST`, `PORT` | Where the server listens. Default `127.0.0.1`, `8810`. |
 | `CBAC_URL`, `CBAC_ENABLED` | The CBAC service, and whether to ask it (`POST /cbac/v2/authorize`). Default `https://cbac-service.agentdna.io`, `true`. |
 | `CBAC_KEY` | Required while CBAC is on. Sent to CBAC as `X-CBAC-Key`. |

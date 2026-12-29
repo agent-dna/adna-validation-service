@@ -5,7 +5,7 @@
 #
 # Every value below can be overridden, from the shell or from .env (compose reads
 # it): POSTGRES_PORT, POSTGRES_DATA, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB.
-#   POSTGRES_DATA   a path on your disk (e.g. /home/you/pgdata) to keep the data
+#   POSTGRES_DATA   an absolute path, or one starting with ./, to keep the data
 #                   there; by default a Docker volume, postgres-data.
 # USER, PASSWORD and DB only take effect when the data directory is empty: the
 # first start creates them, later starts keep what is there.
