@@ -12,6 +12,9 @@
 services:
   postgres:
     image: postgres:18
+    # Comes back when Docker starts, so after a reboot too (if Docker starts at
+    # boot: systemctl enable docker). Not if you stopped it yourself.
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-adna}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-adna}
