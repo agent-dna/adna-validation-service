@@ -1,4 +1,4 @@
-"""The validation service for MCP: what it says to a gateway on /mcp/check and /mcp/answered."""
+"""The ADNA Gateway for MCP: what it says to a Service on /mcp/check and /mcp/answered."""
 
 import asyncio
 import json
@@ -16,15 +16,15 @@ from agentdna.mcp.relay.propagation import _descends_from
 from agentdna.types import load_workflow
 from starlette.testclient import TestClient
 
-from adna_validation import validator
-from adna_validation.services import SERVICE_KEY_HEADER
-from adna_validation.validator import check, create_app, mcp_answered, mcp_check
+from adna_gateway import validator
+from adna_gateway.services import SERVICE_KEY_HEADER
+from adna_gateway.validator import check, create_app, mcp_answered, mcp_check
 
 REFUND = {"payment_intent": "pi_1", "amount": 4000}
 
 
 def signed_tools_call(user, agent, name="refund", arguments=REFUND, sent_arguments=None):
-    """The person asks, the agent's relay signs a tools/call: the JSON-RPC body a gateway receives.
+    """The person asks, the agent's relay signs a tools/call: the JSON-RPC body a Service receives.
     The workflow is the agent's signed call."""
     task = user.build(
         payload=build_http_call_payload("POST", "/request", '{"order": "4821"}', "application/json")
@@ -95,15 +95,20 @@ def test_mcp_check_allows_and_says_what_to_forward(user, agent, second_agent, re
 
 
 def test_mcp_check_accepts_a_tools_description_but_does_not_send_it_to_cbac(
-    user, agent, second_agent, recorded, gateway, cbac
+    user, agent, second_agent, recorded, registered_service, cbac
 ):
     body, _ = signed_tools_call(user, agent)
     app = create_app(
-        second_agent, database_url=gateway.database_url, cbac_url=cbac.url, cbac_key=cbac.key
+        second_agent,
+        database_url=registered_service.database_url,
+        cbac_url=cbac.url,
+        cbac_key=cbac.key,
     )
-    with TestClient(app, headers=gateway.headers) as client:  # as a gateway that has it sends it
+    with TestClient(
+        app, headers=registered_service.headers
+    ) as client:  # as a Service that has it sends it
         verdict = client.post(
-            "/validation/v1/mcp/check",
+            "/adna-gateway/v1/mcp/check",
             json={"body": body, "description": "Refund a Stripe payment."},
         ).json()
 
@@ -217,7 +222,7 @@ def test_mcp_answered_records_an_http_or_jsonrpc_error_and_passes_it_through(
         {"jsonrpc": "2.0", "id": 7, "error": {"code": -32602, "message": "Unknown tool: refund"}}
     )
 
-    assert asyncio.run(mcp_answered(second_agent, allowed, 502, "bad gateway")) == {
+    assert asyncio.run(mcp_answered(second_agent, allowed, 502, "bad Service")) == {
         "recorded": True
     }
     assert asyncio.run(mcp_answered(second_agent, allowed, 200, jsonrpc_error)) == {
@@ -309,17 +314,18 @@ def test_mcp_answered_signs_nothing_on_a_step_that_is_not_its_own_allowed_for_a_
     assert recorded == []
 
 
-def test_mcp_answers_over_http(user, agent, second_agent, recorded, gateway):
+def test_mcp_answers_over_http(user, agent, second_agent, recorded, registered_service):
     client = TestClient(
-        create_app(second_agent, database_url=gateway.database_url), headers=gateway.headers
+        create_app(second_agent, database_url=registered_service.database_url),
+        headers=registered_service.headers,
     )
     body, _ = signed_tools_call(user, agent)
 
-    verdict = client.post("/validation/v1/mcp/check", json={"body": body}).json()
+    verdict = client.post("/adna-gateway/v1/mcp/check", json={"body": body}).json()
     assert verdict["allowed"]
 
     result = client.post(
-        "/validation/v1/mcp/answered",
+        "/adna-gateway/v1/mcp/answered",
         json={"workflow": verdict["workflow"], "status": 200, "body": tool_result("re_1")},
     ).json()
     assert "agentdna" in json.loads(result["body"])["result"]["_meta"]
@@ -359,7 +365,7 @@ def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_fou
     forged = body.replace("4821", "9999")
     key = {"Authorization": "Bearer the-agents-key"}
 
-    def failed(check_type, answer):  # its message is the reason the gateway was given
+    def failed(check_type, answer):  # its message is the reason the Service was given
         return (check_type, "failed", answer["reason"])
 
     grade, safelist, cbac_passed = (
@@ -380,7 +386,7 @@ def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_fou
     not_safelisted = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
 
     def admin_down(url, actor_ids):
-        raise ConnectionError("admin server down")
+        raise ConnectionError("provenance layer down")
 
     monkeypatch.setattr(validator, "_fetch_denylist", admin_down)
     safelist_down = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
@@ -408,26 +414,28 @@ def test_mcp_check_records_no_credential_row_without_headers_or_a_signed_call(
     body, _ = signed_tools_call(user, agent)
     tools_list = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 
-    asyncio.run(mcp_check(second_agent, body))  # the gateway sent no headers
+    asyncio.run(mcp_check(second_agent, body))  # the Service sent no headers
     asyncio.run(mcp_check(second_agent, tools_list, headers={}))  # nothing signed to file it under
 
     assert check_rows == []
 
 
-def test_mcp_check_answers_only_a_registered_gateway_and_records_which_one_asked(
-    user, agent, second_agent, recorded, gateway, check_rows
+def test_mcp_check_answers_only_a_registered_service_and_records_which_one_asked(
+    user, agent, second_agent, recorded, registered_service, check_rows
 ):
-    client = TestClient(create_app(second_agent, database_url=gateway.database_url))
+    client = TestClient(create_app(second_agent, database_url=registered_service.database_url))
     body, _ = signed_tools_call(user, agent)
     call = {"body": body, "headers": {"Authorization": "Bearer the-agents-key"}}
 
     for headers in ({}, {SERVICE_KEY_HEADER: "not-registered"}):
-        answer = client.post("/validation/v1/mcp/check", json=call, headers=headers)
+        answer = client.post("/adna-gateway/v1/mcp/check", json=call, headers=headers)
         assert answer.status_code == 401
     assert recorded == [] and check_rows == []  # nothing checked, signed or recorded
 
-    verdict = client.post("/validation/v1/mcp/check", json=call, headers=gateway.headers).json()
+    verdict = client.post(
+        "/adna-gateway/v1/mcp/check", json=call, headers=registered_service.headers
+    ).json()
     assert verdict["allowed"]
     assert [row["res_info"] for row in check_rows] == [
-        {"name": "Support Kong", "key_hash": gateway.key_hash}
+        {"name": "Support Kong", "key_hash": registered_service.key_hash}
     ]

@@ -3,10 +3,10 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["adna_validation*"]
+include = ["adna_gateway*"]
 
 [project]
-name = "adna-validation-service"
+name = "adna-gateway"
 version = "0.1.0"
 description = "Validates AgentDNA signed calls before they reach the app: whitelist, GRADE, CBAC"
 readme = "README.md"
@@ -19,7 +19,7 @@ authors = [
 
 dependencies = [
   "agent-dna>=0.8.0b1",  # 0.8: sealing, agentdna.configure, is_signed_by_person
-  "joserfc>=1.7.5",  # scripts/register_service.py: reads or makes the gateway's key pair
+  "joserfc>=1.7.5",  # scripts/register_service.py: reads or makes the Service's key pair
   "psycopg[binary]>=3.2",
   "python-dotenv>=1.0.0",
   "requests>=2.0.0",
@@ -28,7 +28,7 @@ dependencies = [
 ]
 
 [project.scripts]
-adna-validation-service = "adna_validation.server:main"
+adna-gateway = "adna_gateway.server:main"
 
 [project.urls]
 Repository = "https://github.com/agent-dna/adna-validation-service"
@@ -58,5 +58,5 @@ reportAttributeAccessIssue = "none"
 pythonVersion = "3.10"
 venvPath = "."
 venv = ".venv"
-include = ["adna_validation", "scripts"]
+include = ["adna_gateway", "scripts"]
 exclude = ["examples", ".venv", "**/__pycache__"]

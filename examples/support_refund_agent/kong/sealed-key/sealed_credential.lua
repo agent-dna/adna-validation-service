@@ -3,11 +3,11 @@
 -- sent it, e.g. "Bearer eyJ...". The opening is shared with ibs-key (agentdna/jwe.lua).
 --
 --   1. Open the JWE with Kong's private key (agentdna/jwe.lua)
---   2. Not expired (the validation service checked too: this is the last moment before use)
+--   2. Not expired (the ADNA Gateway checked too: this is the last moment before use)
 --   3. One header value: not empty, no line breaks, so it can't add headers of its own
 --
--- The validation service already checked the rest before saying "use it": sealed
--- to this gateway, for this intent, signed by its person, for this app.
+-- The ADNA Gateway already checked the rest before saying "use it": sealed
+-- to this Service, for this intent, signed by its person, for this app.
 
 local jwe = require "agentdna.jwe"
 

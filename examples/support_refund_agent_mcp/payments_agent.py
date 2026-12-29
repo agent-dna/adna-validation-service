@@ -3,7 +3,7 @@
     python payments_agent.py
 
 It holds no Stripe key. It calls the Stripe MCP server's refund tool through
-Kong, and Kong adds the key only after the AgentDNA validation service has
+Kong, and Kong adds the key only after the ADNA Gateway has
 checked the call.
 """
 
@@ -54,7 +54,7 @@ async def refund(request: Request):
             {"payment_intent": data["payment_intent"], "amount": data["amount"]},
         )
     except ToolCallFailed as failed:
-        # Not refunded: pass the error on. Whoever refused (the gateway, Stripe) has it on record.
+        # Not refunded: pass the error on. Whoever refused (the Service, Stripe) has it on record.
         return JSONResponse({"error": failed.error}, status_code=failed.status)
 
     # 3. Answer the Support Agent. Signed, so the workflow carries on.

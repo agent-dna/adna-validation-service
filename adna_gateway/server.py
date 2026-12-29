@@ -1,8 +1,8 @@
 """
-The validation service as a standalone server:
+The ADNA Gateway as a standalone server:
 
     cp .env.sample .env        # then fill it in
-    adna-validation-service
+    adna-gateway
 
 Every setting comes from the .env file in the current directory, and only from it.
 Without the file the server does not start. .env.sample lists the settings.
@@ -19,7 +19,7 @@ ENV_FILE = ".env"
 REQUIRED = (
     "ADMIN_SERVICE_KEY",
     "PROVENANCE_LAYER_URL",
-    "ADNA_VALIDATION_SERVICE_IDENTITY",
+    "ADNA_GATEWAY_IDENTITY",
     "DATABASE_URL",
 )
 
@@ -30,9 +30,9 @@ class SettingsError(Exception):
 
 @dataclass(frozen=True)
 class Settings:
-    admin_service_key: str  # registers the service as an admin service
+    admin_service_key: str  # registers the ADNA Gateway as an admin service (admin:gateway)
     provenance_layer_url: str
-    adna_validation_service_identity: str  # the name of the service's AgentDNA identity
+    adna_gateway_identity: str  # the name of the ADNA Gateway's AgentDNA identity
     database_url: str  # Postgres: the registered services (services.py)
     host: str = "127.0.0.1"
     port: int = 8810
@@ -54,7 +54,7 @@ def load_settings(env_file: Path) -> Settings:
     defaults = Settings(
         admin_service_key="",
         provenance_layer_url="",
-        adna_validation_service_identity="",
+        adna_gateway_identity="",
         database_url="",
     )
 
@@ -71,7 +71,7 @@ def load_settings(env_file: Path) -> Settings:
     return Settings(
         admin_service_key=values["ADMIN_SERVICE_KEY"],
         provenance_layer_url=values["PROVENANCE_LAYER_URL"],
-        adna_validation_service_identity=values["ADNA_VALIDATION_SERVICE_IDENTITY"],
+        adna_gateway_identity=values["ADNA_GATEWAY_IDENTITY"],
         database_url=values["DATABASE_URL"],
         host=values.get("HOST") or defaults.host,
         port=int(port),
@@ -87,30 +87,30 @@ def main() -> None:
     from agentdna.types import ACTOR_TYPE_ADMIN_GATEWAY
     from dotenv import load_dotenv
 
-    from adna_validation.validator import create_app
+    from adna_gateway.validator import create_app
 
     env_file = Path(ENV_FILE)
     try:
         settings = load_settings(env_file)
     except SettingsError as error:
-        raise SystemExit(f"adna-validation-service: {error}") from None
+        raise SystemExit(f"adna-gateway: {error}") from None
     load_dotenv(env_file, override=True)  # the SDK reads its own settings (AGENTDNA_AUTH_EVIDENCE)
 
-    adna_validation_service_identity = AgentDNA(
-        name=settings.adna_validation_service_identity,
+    adna_gateway_identity = AgentDNA(
+        name=settings.adna_gateway_identity,
         type=ACTOR_TYPE_ADMIN_GATEWAY,
         admin_service_key=settings.admin_service_key,
         provenance_layer_url=settings.provenance_layer_url,
     )
     app = create_app(
-        adna_validation_service_identity,
+        adna_gateway_identity,
         database_url=settings.database_url,
         cbac_url=settings.cbac_url if settings.cbac_enabled else None,
         cbac_key=settings.cbac_key,
     )
 
     print(
-        f"Validation  {settings.host}:{settings.port}  {adna_validation_service_identity.get_actor_id()}",
+        f"ADNA Gateway  {settings.host}:{settings.port}  {adna_gateway_identity.get_actor_id()}",
         flush=True,
     )
     uvicorn.run(app, host=settings.host, port=settings.port)

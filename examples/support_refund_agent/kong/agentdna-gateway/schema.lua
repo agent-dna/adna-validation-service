@@ -1,15 +1,15 @@
 local typedefs = require "kong.db.schema.typedefs"
 
 return {
-  name = "agentdna-validation",
+  name = "agentdna-gateway",
   fields = {
     { protocols = typedefs.protocols_http },
     { config = {
         type = "record",
         fields = {
-          { validation_url = { type = "string", required = true } },   -- the validation service, e.g. http://host:8810
+          { adna_gateway_url = { type = "string", required = true } },   -- the ADNA Gateway, e.g. http://host:8810
           -- Kong's key from scripts/register_service.py, as "{vault://env/...}": sent on every call
-          { gateway_key = { type = "string", required = true, referenceable = true } },
+          { adna_gateway_key = { type = "string", required = true, referenceable = true } },
           { timeout = { type = "number", default = 10000 } },    -- ms; no answer in time = refused
         },
     } },

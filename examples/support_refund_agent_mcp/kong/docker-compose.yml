@@ -1,14 +1,14 @@
 services:
   kong:
     image: kong:3.9.1
-    # Kong shares the host's network: it reaches the validation service and the MCP
+    # Kong shares the host's network: it reaches the ADNA Gateway and the MCP
     # servers on 127.0.0.1, and listens there itself. Docker Desktop (macOS, Windows):
     # turn on host networking in its settings.
     network_mode: host
     environment:
       KONG_DATABASE: "off"
       KONG_DECLARATIVE_CONFIG: /kong/kong.yml
-      KONG_PLUGINS: bundled,agentdna-mcp-validation,sealed-key,env-key
+      KONG_PLUGINS: bundled,agentdna-mcp-gateway,sealed-key,env-key
       KONG_LUA_PACKAGE_PATH: /kong/?.lua;;
       KONG_NGINX_HTTP_CLIENT_BODY_BUFFER_SIZE: 10m  # keep bodies in memory, so the plugins can read them
       KONG_NGINX_HTTP_LUA_SHARED_DICT: agentdna_mcp_tools 2m  # tool descriptions from tools/list, for CBAC
@@ -16,11 +16,11 @@ services:
       KONG_ADMIN_LISTEN: "off"
       STRIPE_AUTH: ${STRIPE_AUTH}                   # the apps' keys: only Kong has them
       JIRA_AUTH: ${JIRA_AUTH}
-      ADNA_GATEWAY_KEY: ${ADNA_GATEWAY_KEY}         # Kong's key for the validation service (register_service.py)
-      GATEWAY_PRIVATE_KEY: ${GATEWAY_PRIVATE_KEY:-} # sealed-key: opens what the person's agent sealed to Kong
+      ADNA_GATEWAY_KEY: ${ADNA_GATEWAY_KEY}         # Kong's key for the ADNA Gateway (register_service.py)
+      SERVICE_PRIVATE_KEY: ${SERVICE_PRIVATE_KEY:-} # sealed-key: opens what the person's agent sealed to Kong
     volumes:
       - ./kong.yml:/kong/kong.yml:ro
-      - ./agentdna-mcp-validation:/kong/kong/plugins/agentdna-mcp-validation:ro
+      - ./agentdna-mcp-gateway:/kong/kong/plugins/agentdna-mcp-gateway:ro
       # sealed-key and the JWE opener it shares with ibs-key: one copy, in the REST example
       - ../../support_refund_agent/kong/agentdna:/kong/agentdna:ro
       - ../../support_refund_agent/kong/sealed-key:/kong/kong/plugins/sealed-key:ro
