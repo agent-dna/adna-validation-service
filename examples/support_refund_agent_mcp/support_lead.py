@@ -30,7 +30,6 @@ lead = AgentDNA(
     type="user",
     api_key=os.environ["AGENTDNA_API_KEY"],
     provenance_layer_url=os.environ["PROVENANCE_LAYER_URL"],
-    admin_server_url=os.environ["ADMIN_SERVER_URL"],
     log_level="ERROR",
 )
 
