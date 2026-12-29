@@ -40,6 +40,13 @@ At start the server prints its AgentDNA ID: safelist it on the provenance layer.
 
 Each gateway (an API or MCP gateway or server) is registered once: `python scripts/register_service.py <name>` (from a clone of this repository) makes a new key, stores only its SHA3-256 in the `services` table (`name`, `key_hash`; created if missing), and prints the key once. The gateway sends it on every `/check` and `/mcp/check`, in the `X-ADNA-Gateway-Key` header. Without a registered key the service answers 401, and checks nothing. The gateway's name and key hash go on the credential row, as `res_info`.
 
+A gateway that is sent sealed credentials (a person's credential locked to the gateway's public key) also registers that public key, so the service can check a sealed credential was sealed to the gateway asking. Only the public key is stored, in the `gateway_public_keys` table (`kid`, `name`, `thumbprint`, `public_key_jwk`; created if missing):
+
+- `--public-key FILE`: the gateway already has a key pair. `FILE` is its public key, an EC P-256 JWK. A private key is refused.
+- `--generate-key`: the gateway has no key pair yet. One is made, its public key is registered, and its private key is printed once, for the gateway's settings only. It is never stored.
+
+The `kid` is the key's own `kid` if it has one, so a key already in use keeps the name IBS and the SDK seal with, and otherwise its RFC 7638 thumbprint. A `kid`, or a key, belongs to one gateway only. Registering the same name again with a new public key adds it, so a gateway can move to a new key.
+
 ## What the gateway calls
 
 1. **Before forwarding:** `POST /validation/v1/check {"path", "body", "headers"}`. The service runs the safelist (everyone who signed the workflow), GRADE and CBAC checks. On a yes, it returns the plain call to forward (`method`, `path`, `content_type`, `body`) and the person's `run_id` and `signer_did` (who signed the workflow's first step), so the gateway can get the person's key for the app from IBS, which checks the signer is that run's person. On a no, it returns the status and reason, and the refusal is recorded.

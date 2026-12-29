@@ -4,10 +4,15 @@ import asyncio
 import base64
 import json
 
+import httpx
+from agentdna.auth.evidence import ResInfo
+from agentdna.auth.outgoing_sealing import seal_outgoing_call
+from agentdna.auth.sealing import SEALED_CREDENTIAL_HEADER
 from agentdna.error import (
     ADMIN_SAFELIST_CHECK_FAILED,
     GRADE_VERIFICATION_FAILED_HEAVY,
     HTTP_CALL_SIGNED_FOR_ANOTHER_PATH,
+    SEALED_CREDENTIAL_REFUSED,
     TOOL_EXECUTION_FAILED,
 )
 from agentdna.http import (
@@ -428,3 +433,103 @@ def test_check_answers_only_a_registered_gateway_and_records_which_one_asked(
     assert [row["res_info"] for row in check_rows] == [
         {"name": "Support Kong", "key_hash": gateway.key_hash}
     ]
+
+
+# Sealed credentials: a real /check, GRADE and all, with the SDK sealing as hop 1 does
+
+
+def sealed_call(sealing, agent):
+    """The body and headers of hop 1's call, after the SDK sealed the person's key onto it."""
+    body = agent_call(sealing.person, agent, "/stripe/v1/refunds", {"amount": 10})
+    headers = httpx.Headers({"Authorization": "Bearer sk_live_the-persons-key"})
+    seal_outgoing_call(headers, body.encode())
+    assert "authorization" not in headers  # the plain key never leaves hop 1
+    return body, {SEALED_CREDENTIAL_HEADER: headers[SEALED_CREDENTIAL_HEADER]}
+
+
+def check_sealed(second_agent, body, headers, upstream, gateway="Support Kong"):
+    return asyncio.run(
+        check(
+            second_agent,
+            "/stripe/v1/refunds",
+            body,
+            headers=headers,
+            res_info=ResInfo(name=gateway, key_hash="the-gateway-key-hash"),
+            database_url="postgresql://test/adna_validation",
+            upstream=upstream,
+        )
+    )
+
+
+def test_a_sealed_credential_for_this_call_tells_the_gateway_to_open_it(
+    agent, second_agent, recorded, sealing
+):
+    body, headers = sealed_call(sealing, agent)
+
+    verdict = check_sealed(second_agent, body, headers, "https://api.stripe.com")
+
+    assert verdict["allowed"] is True
+    assert verdict["use_sealed_credential"] is True
+    assert "sealed_credential_reason" not in verdict
+
+
+def test_a_sealed_credential_carried_to_another_app_lets_the_call_go_on_with_the_gateways_key(
+    agent, second_agent, recorded, sealing
+):
+    # Used with Stripe first; the SDK carries it onto a call to Jira too
+    body, headers = sealed_call(sealing, agent)
+    check_sealed(second_agent, body, headers, "https://api.stripe.com")
+
+    verdict = check_sealed(second_agent, body, headers, "https://your-site.atlassian.net")
+
+    assert verdict["allowed"] is True  # the call goes on
+    assert verdict["use_sealed_credential"] is False  # with the route's own key
+    assert verdict["sealed_credential_reason"] == (
+        "the sealed credential is for https://api.stripe.com, where it was first used, "
+        "not https://your-site.atlassian.net"
+    )
+    assert recorded == []  # nothing refused
+
+
+def test_a_sealed_credential_for_another_gateway_lets_the_call_go_on(
+    agent, second_agent, recorded, sealing
+):
+    body, headers = sealed_call(sealing, agent)
+
+    verdict = check_sealed(
+        second_agent, body, headers, "https://api.stripe.com", gateway="Other Kong"
+    )
+
+    assert verdict["allowed"] is True
+    assert verdict["use_sealed_credential"] is False
+
+
+def test_a_tampered_sealed_credential_refuses_the_whole_call(
+    user, agent, second_agent, recorded, sealing
+):
+    # The person's sealed credential, carried onto someone else's intent
+    _, headers = sealed_call(sealing, agent)
+    someone_elses_call = agent_call(user, agent, "/stripe/v1/refunds", {"amount": 10})
+
+    verdict = check_sealed(second_agent, someone_elses_call, headers, "https://api.stripe.com")
+
+    assert verdict == {
+        "allowed": False,
+        "status": 403,
+        "reason": "the sealed credential belongs to another intent",
+        "code": SEALED_CREDENTIAL_REFUSED,
+    }
+    assert recorded[-1].get_latest_envelope().payload == (
+        "the sealed credential belongs to another intent"
+    )
+
+
+def test_a_call_with_no_sealed_credential_tells_the_gateway_not_to_open_one(
+    user, agent, second_agent, recorded
+):
+    verdict = asyncio.run(
+        check(second_agent, "/stripe/v1/refunds", agent_call(user, agent, "/stripe/v1/refunds", {}))
+    )
+
+    assert verdict["allowed"] is True
+    assert verdict["use_sealed_credential"] is False
