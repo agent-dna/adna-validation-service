@@ -61,16 +61,16 @@ python make_payment.py        # prints STRIPE_PAYMENT_INTENT=pi_...
 python ../../scripts/register_service.py "Support Kong" --generate-key
 ```
 
-Put the key it prints in `.env` as `ADNA_GATEWAY_KEY`, and the private key as `SERVICE_PRIVATE_KEY`. The public key it prints is what the people's SDK seals their credentials to (`service_public_key`), and what IBS seals to (`GATEWAY_ENCRYPTION_KEY`).
+Put the key it prints in `.env` as `ADNA_GATEWAY_KEY`, and the private key as `SERVICE_PRIVATE_KEY`. The public key it prints is what the people's SDK seals their credentials to (`agentdna.configure(service_public_key=...)`), and what IBS seals to (`GATEWAY_ENCRYPTION_KEY`).
 
-6. Start everything once (see [Run](#run)). Each identity registers on its first start, and prints its ID (in `logs/`, and when you run `support_lead.py`). Whitelist the Support Agent, the Payments Agent, the ADNA Gateway and the support lead on the AgentDNA admin server: until then, the ADNA Gateway refuses their calls.
+6. Start everything once (see [Run](#run)). Each identity registers on its first start, and prints its ID (in `logs/`, and when you run `support_lead.py`). Safelist the Support Agent, the Payments Agent, the ADNA Gateway and the support lead on the provenance layer: until then, the ADNA Gateway refuses their calls.
 
 ### Environment variables
 
 | Variable | Description |
 |---|---|
 | `AGENTDNA_API_KEY` | Your AgentDNA API key. Required. |
-| `PROVENANCE_LAYER_URL`, `ADMIN_SERVER_URL` | The AgentDNA services. The defaults in `.env.example` are production. |
+| `PROVENANCE_LAYER_URL` | The AgentDNA provenance layer. The default in `.env.example` is production. |
 | `CBAC_URL`, `CBAC_ENABLED` | The CBAC service the ADNA Gateway asks whether each call fits what the support lead asked, and whether it asks at all (`true` or `false`, default `true`). |
 | `SUPPORT_LEAD_NAME`, `SUPPORT_AGENT_NAME`, `PAYMENTS_AGENT_NAME`, `ADNA_GATEWAY_IDENTITY` | The identities' names. |
 | `LLM_BACKEND` | `ollama`, `openai` or `gemini`, with `OLLAMA_MODEL`, `OPENAI_API_KEY` or `GOOGLE_API_KEY`, as in the other examples. |

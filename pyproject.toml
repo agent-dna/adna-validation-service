@@ -18,8 +18,7 @@ authors = [
 ]
 
 dependencies = [
-  # Signed HTTP calls: agentdna PR #83. Pinned to its branch until it is released.
-  "agent-dna>=0.7.0",
+  "agent-dna>=0.8.0b1",  # 0.8: sealing, agentdna.configure, is_signed_by_person
   "joserfc>=1.7.5",  # scripts/register_service.py: reads or makes the Service's key pair
   "psycopg[binary]>=3.2",
   "python-dotenv>=1.0.0",
