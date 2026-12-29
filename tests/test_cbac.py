@@ -2,7 +2,7 @@
 
 import pytest
 
-from adna_validation import cbac
+from adna_gateway import cbac
 
 CALL = {
     "agent_id": "did:agent",
@@ -11,7 +11,7 @@ CALL = {
     "interaction_id": "call-1",
     "user_query": "Refund order 4821",
     "arguments": {"amount": 4000},
-    "mcp_did": "did:validation-service",
+    "mcp_did": "did:adna-gateway",
 }
 
 

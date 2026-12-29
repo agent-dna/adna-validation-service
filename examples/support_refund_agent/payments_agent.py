@@ -3,7 +3,7 @@
     python payments_agent.py
 
 It holds no Stripe key. It calls Stripe through Kong, and Kong adds the key
-only after the AgentDNA validation service has checked the call.
+only after the ADNA Gateway has checked the call.
 """
 
 import os
@@ -54,7 +54,7 @@ async def refund(request: Request):
         data={"payment_intent": data["payment_intent"], "amount": data["amount"]},
     )
 
-    # Not refunded: pass the error on. Whoever refused (the gateway, Stripe) has it on record.
+    # Not refunded: pass the error on. Whoever refused (the Service, Stripe) has it on record.
     if response.status_code != 200:
         return JSONResponse({"error": response.json()}, status_code=response.status_code)
 

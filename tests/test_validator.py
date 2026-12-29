@@ -1,13 +1,18 @@
-"""The validation service: what it says to a gateway on /check and /answered."""
+"""The ADNA Gateway: what it says to a Service on /check and /answered."""
 
 import asyncio
 import base64
 import json
 
+import httpx
+from agentdna.auth.evidence import ResInfo
+from agentdna.auth.outgoing_sealing import seal_outgoing_call
+from agentdna.auth.sealing import SEALED_CREDENTIAL_HEADER
 from agentdna.error import (
     ADMIN_SAFELIST_CHECK_FAILED,
     GRADE_VERIFICATION_FAILED_HEAVY,
     HTTP_CALL_SIGNED_FOR_ANOTHER_PATH,
+    SEALED_CREDENTIAL_REFUSED,
     TOOL_EXECUTION_FAILED,
 )
 from agentdna.http import (
@@ -20,9 +25,9 @@ from agentdna.http import (
 from agentdna.types import load_workflow
 from starlette.testclient import TestClient
 
-from adna_validation import validator
-from adna_validation.services import SERVICE_KEY_HEADER
-from adna_validation.validator import answered, check, create_app
+from adna_gateway import validator
+from adna_gateway.services import SERVICE_KEY_HEADER
+from adna_gateway.validator import answered, check, create_app
 
 PDF = b"%PDF-1.7\n\xff\xfe\x00\x01 not text"
 
@@ -39,17 +44,17 @@ def signers_in_line(workflow):
 
 
 def agent_call_root_run_id(verdict):
-    """The run of the person's first step, read from the workflow the service signed."""
+    """The run of the person's first step, read from the workflow the ADNA Gateway signed."""
     return load_workflow(json.loads(verdict["workflow"])).get_root_envelope().run_id
 
 
 def agent_call_root_signer(verdict):
-    """Who signed the person's first step, read from the workflow the service signed."""
+    """Who signed the person's first step, read from the workflow the ADNA Gateway signed."""
     return load_workflow(json.loads(verdict["workflow"])).get_root_envelope().from_
 
 
 def agent_call(user, agent, path, data):
-    """The person asks, the agent signs a call: the body a gateway receives."""
+    """The person asks, the agent signs a call: the body a Service receives."""
     task = user.build(
         payload=build_http_call_payload(
             "POST", "/issues", '{"title": "Login bug"}', "application/json"
@@ -190,7 +195,7 @@ def test_validator_forwards_and_signs_binary_bodies(user, agent, second_agent, r
     assert verdict["encoding"] == "base64" and base64.b64decode(verdict["body"]) == PDF
     assert cbac.calls[0]["arguments"] == {"body": f"<binary, {len(PDF)} bytes>"}
 
-    # The gateway sends every app answer as base64: binary stays binary, text is signed as text
+    # The Service sends every app answer as base64: binary stays binary, text is signed as text
     result = asyncio.run(
         answered(
             second_agent,
@@ -258,21 +263,22 @@ def test_validator_signs_nothing_on_a_step_that_is_not_its_own_allowed(
     assert recorded == []
 
 
-def test_validator_answers_over_http(user, agent, second_agent, recorded, gateway):
+def test_validator_answers_over_http(user, agent, second_agent, recorded, registered_service):
     client = TestClient(
-        create_app(second_agent, database_url=gateway.database_url), headers=gateway.headers
+        create_app(second_agent, database_url=registered_service.database_url),
+        headers=registered_service.headers,
     )
     body = agent_call(user, agent, "/notes?day=mon", {})
 
     assert client.get("/health").json() == {"status": "ok"}
 
     verdict = client.post(
-        "/validation/v1/check", json={"path": "/notes?day=mon", "body": body}
+        "/adna-gateway/v1/check", json={"path": "/notes?day=mon", "body": body}
     ).json()
     assert verdict["allowed"]
 
     result = client.post(
-        "/validation/v1/answered",
+        "/adna-gateway/v1/answered",
         json={
             "workflow": verdict["workflow"],
             "status": 200,
@@ -327,7 +333,7 @@ def test_the_validator_writes_both_rows_as_server_out_under_the_agents_call(
     assert (check_row["auth_method"], check_row["auth_status"]) == (
         "none",
         "unknown",
-    )  # the service doesn't judge keys
+    )  # the ADNA Gateway doesn't judge keys
     assert [c["check_type"] for c in check_row["checks"]] == ["grade", "safelist", "cbac"]
     assert (answer_row["source"], answer_row["request_id"]) == (
         "server_out",
@@ -364,7 +370,7 @@ def test_the_app_refusing_the_key_shows_rejected_and_no_headers_means_no_rows(
     assert (server_out["source"], server_out["auth_status"]) == ("server_out", "rejected")
 
 
-def test_the_gateway_stopping_a_call_after_the_yes_records_its_reason(
+def test_the_adna_gateway_stopping_a_call_after_the_yes_records_its_reason(
     user, agent, second_agent, recorded
 ):
     verdict = asyncio.run(
@@ -408,10 +414,10 @@ def test_validator_records_the_credential_row_once_done_with_what_each_check_fou
     ]  # nothing for the unsigned body: no step to file it under
 
 
-def test_check_answers_only_a_registered_gateway_and_records_which_one_asked(
-    user, agent, second_agent, recorded, gateway, check_rows
+def test_check_answers_only_a_registered_service_and_records_which_one_asked(
+    user, agent, second_agent, recorded, registered_service, check_rows
 ):
-    client = TestClient(create_app(second_agent, database_url=gateway.database_url))
+    client = TestClient(create_app(second_agent, database_url=registered_service.database_url))
     call = {
         "path": "/notes?day=mon",
         "body": agent_call(user, agent, "/notes?day=mon", {}),
@@ -419,12 +425,114 @@ def test_check_answers_only_a_registered_gateway_and_records_which_one_asked(
     }
 
     for headers in ({}, {SERVICE_KEY_HEADER: "not-registered"}):
-        answer = client.post("/validation/v1/check", json=call, headers=headers)
+        answer = client.post("/adna-gateway/v1/check", json=call, headers=headers)
         assert answer.status_code == 401
         assert SERVICE_KEY_HEADER in answer.json()["error"]
     assert recorded == [] and check_rows == []  # nothing checked, signed or recorded
 
-    assert client.post("/validation/v1/check", json=call, headers=gateway.headers).json()["allowed"]
+    assert client.post(
+        "/adna-gateway/v1/check", json=call, headers=registered_service.headers
+    ).json()["allowed"]
     assert [row["res_info"] for row in check_rows] == [
-        {"name": "Support Kong", "key_hash": gateway.key_hash}
+        {"name": "Support Kong", "key_hash": registered_service.key_hash}
     ]
+
+
+# Sealed credentials: a real /check, GRADE and all, with the SDK sealing as hop 1 does
+
+
+def sealed_call(sealing, agent):
+    """The body and headers of hop 1's call, after the SDK sealed the person's key onto it."""
+    body = agent_call(sealing.person, agent, "/stripe/v1/refunds", {"amount": 10})
+    headers = httpx.Headers({"Authorization": "Bearer sk_live_the-persons-key"})
+    seal_outgoing_call(headers, body.encode())
+    assert "authorization" not in headers  # the plain key never leaves hop 1
+    return body, {SEALED_CREDENTIAL_HEADER: headers[SEALED_CREDENTIAL_HEADER]}
+
+
+def check_sealed(second_agent, body, headers, upstream, registered_service="Support Kong"):
+    return asyncio.run(
+        check(
+            second_agent,
+            "/stripe/v1/refunds",
+            body,
+            headers=headers,
+            res_info=ResInfo(name=registered_service, key_hash="the-adna-gateway-key-hash"),
+            database_url="postgresql://test/adna_gateway",
+            upstream=upstream,
+        )
+    )
+
+
+def test_a_sealed_credential_for_this_call_tells_the_adna_gateway_to_open_it(
+    agent, second_agent, recorded, sealing
+):
+    body, headers = sealed_call(sealing, agent)
+
+    verdict = check_sealed(second_agent, body, headers, "https://api.stripe.com")
+
+    assert verdict["allowed"] is True
+    assert verdict["use_sealed_credential"] is True
+    assert "sealed_credential_reason" not in verdict
+
+
+def test_a_sealed_credential_carried_to_another_app_lets_the_call_go_on_with_the_adna_gateways_key(
+    agent, second_agent, recorded, sealing
+):
+    # Used with Stripe first; the SDK carries it onto a call to Jira too
+    body, headers = sealed_call(sealing, agent)
+    check_sealed(second_agent, body, headers, "https://api.stripe.com")
+
+    verdict = check_sealed(second_agent, body, headers, "https://your-site.atlassian.net")
+
+    assert verdict["allowed"] is True  # the call goes on
+    assert verdict["use_sealed_credential"] is False  # with the route's own key
+    assert verdict["sealed_credential_reason"] == (
+        "the sealed credential is for https://api.stripe.com, where it was first used, "
+        "not https://your-site.atlassian.net"
+    )
+    assert recorded == []  # nothing refused
+
+
+def test_a_sealed_credential_for_another_service_lets_the_call_go_on(
+    agent, second_agent, recorded, sealing
+):
+    body, headers = sealed_call(sealing, agent)
+
+    verdict = check_sealed(
+        second_agent, body, headers, "https://api.stripe.com", registered_service="Other Kong"
+    )
+
+    assert verdict["allowed"] is True
+    assert verdict["use_sealed_credential"] is False
+
+
+def test_a_tampered_sealed_credential_refuses_the_whole_call(
+    user, agent, second_agent, recorded, sealing
+):
+    # The person's sealed credential, carried onto someone else's intent
+    _, headers = sealed_call(sealing, agent)
+    someone_elses_call = agent_call(user, agent, "/stripe/v1/refunds", {"amount": 10})
+
+    verdict = check_sealed(second_agent, someone_elses_call, headers, "https://api.stripe.com")
+
+    assert verdict == {
+        "allowed": False,
+        "status": 403,
+        "reason": "the sealed credential belongs to another intent",
+        "code": SEALED_CREDENTIAL_REFUSED,
+    }
+    assert recorded[-1].get_latest_envelope().payload == (
+        "the sealed credential belongs to another intent"
+    )
+
+
+def test_a_call_with_no_sealed_credential_tells_the_adna_gateway_not_to_open_one(
+    user, agent, second_agent, recorded
+):
+    verdict = asyncio.run(
+        check(second_agent, "/stripe/v1/refunds", agent_call(user, agent, "/stripe/v1/refunds", {}))
+    )
+
+    assert verdict["allowed"] is True
+    assert verdict["use_sealed_credential"] is False

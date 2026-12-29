@@ -4,7 +4,7 @@ name: Deploy
 #   develop -> the dev VM (password login)
 #   main    -> the test-prod VM (key login)
 #
-# Copies the source only; it does not install or restart the service. The
+# Copies the source only; it does not install or restart the ADNA Gateway. The
 # VM's own .env and .venv are left alone.
 #
 # Secrets, prefixed DEV_ for dev and TEST_PROD_ for test-prod:
