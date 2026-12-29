@@ -1,17 +1,25 @@
 # Postgres for local development: the Services registered with the ADNA Gateway.
-#   POSTGRES_PORT=5432 docker compose up -d     # the port on this machine; default 5432
-# then, in .env:  DATABASE_URL=postgresql://adna:adna@127.0.0.1:<POSTGRES_PORT>/adna_gateway
+#   docker compose up -d
+# then, in .env:
+#   DATABASE_URL=postgresql://<POSTGRES_USER>:<POSTGRES_PASSWORD>@127.0.0.1:<POSTGRES_PORT>/<POSTGRES_DB>
+#
+# Every value below can be overridden, from the shell or from .env (compose reads
+# it): POSTGRES_PORT, POSTGRES_DATA, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB.
+#   POSTGRES_DATA   a path on your disk (e.g. /home/you/pgdata) to keep the data
+#                   there; by default a Docker volume, postgres-data.
+# USER, PASSWORD and DB only take effect when the data directory is empty: the
+# first start creates them, later starts keep what is there.
 services:
   postgres:
-    image: postgres:17
+    image: postgres:18
     environment:
-      POSTGRES_USER: adna
-      POSTGRES_PASSWORD: adna
-      POSTGRES_DB: adna_gateway
+      POSTGRES_USER: ${POSTGRES_USER:-adna}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-adna}
+      POSTGRES_DB: ${POSTGRES_DB:-adna_gateway}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - ${POSTGRES_DATA:-postgres-data}:/var/lib/postgresql
 
 volumes:
   postgres-data:
