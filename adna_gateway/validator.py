@@ -143,6 +143,7 @@ from agentdna.http import (
     workflow_to_body,
 )
 from agentdna.mcp.metadata import AGENTDNA_META_KEY, workflow_from_metadata, workflow_to_metadata
+from agentdna.mcp.server.observer import SOURCE_SERVER_IN
 from agentdna.types import VERIFY_HEAVY, VERIFY_LIGHT, IntentWorkflow, load_workflow
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -284,7 +285,7 @@ async def check(
 ) -> dict:
     """
     Run every check on one call. The first no stops it. cbac_url None: CBAC is off.
-    headers: what the caller sent the Service, for the credential row (server_out),
+    headers: what the caller sent the Service, for the credential row (server_in),
     recorded once the checks are done, with what each one found.
     res_info: the registered Service that asked, for the same row.
     database_url and upstream: for a sealed credential in headers, the registered
@@ -449,7 +450,7 @@ async def mcp_check(
     """
     Run every check on one MCP tools/call, as check does on a REST call. The first no stops it.
     body: the JSON-RPC request the agent sent. headers: what it sent the Service, for the
-    credential row (server_out), recorded once the checks are done, with what each one found.
+    credential row (server_in), recorded once the checks are done, with what each one found.
     res_info: the registered Service that asked, for the credential row.
     database_url and upstream: as on check, for a sealed credential in headers.
     """
@@ -764,7 +765,7 @@ async def _record_auth_evidence(
         record_call,
         adna_gateway_identity,
         workflow.get_latest_envelope(),
-        SOURCE_SERVER_OUT,
+        SOURCE_SERVER_IN,
         headers,
         adna_gateway_identity.get_actor_id(),
         intent_id=workflow.id,

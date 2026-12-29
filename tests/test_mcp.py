@@ -331,7 +331,7 @@ def test_mcp_answers_over_http(user, agent, second_agent, recorded, registered_s
     assert "agentdna" in json.loads(result["body"])["result"]["_meta"]
 
 
-def test_mcp_writes_both_rows_as_server_out_under_the_agents_call(
+def test_mcp_writes_server_in_and_server_out_under_the_agents_call(
     user, agent, second_agent, recorded, evidence_rows
 ):
     body, call = signed_tools_call(user, agent)
@@ -350,7 +350,7 @@ def test_mcp_writes_both_rows_as_server_out_under_the_agents_call(
 
     check_row, answer_row = evidence_rows()
     the_agents_call = call.get_latest_envelope().signature
-    assert (check_row["source"], check_row["request_id"]) == ("server_out", the_agents_call)
+    assert (check_row["source"], check_row["request_id"]) == ("server_in", the_agents_call)
     assert [c["check_type"] for c in check_row["checks"]] == ["grade", "safelist", "cbac"]
     assert (answer_row["source"], answer_row["request_id"]) == ("server_out", the_agents_call)
     assert (answer_row["destination"], answer_row["auth_status"]) == (stripe, "accepted")

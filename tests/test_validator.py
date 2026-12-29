@@ -302,7 +302,7 @@ def test_cbac_gets_plain_text_intent_as_it_is(user, agent):
 # Credential rows
 
 
-def test_the_validator_writes_both_rows_as_server_out_under_the_agents_call(
+def test_the_validator_writes_server_in_and_server_out_under_the_agents_call(
     user, agent, second_agent, recorded, evidence_rows
 ):
     body = agent_call(user, agent, "/github/issues", {})
@@ -327,7 +327,7 @@ def test_the_validator_writes_both_rows_as_server_out_under_the_agents_call(
     )
     check_row, answer_row = evidence_rows()
     assert (check_row["source"], check_row["request_id"]) == (
-        "server_out",
+        "server_in",
         the_agents_call.signature,
     )
     assert (check_row["auth_method"], check_row["auth_status"]) == (
