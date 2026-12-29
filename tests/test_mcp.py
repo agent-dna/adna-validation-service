@@ -358,6 +358,38 @@ def test_mcp_writes_both_rows_as_server_out_under_the_agents_call(
     assert "the-stripe-key" not in json.dumps(answer_row)
 
 
+def test_the_calls_a_tool_made_are_recorded_under_the_agents_call(
+    user, agent, second_agent, recorded, evidence_rows
+):
+    # 1. A server running the SDK reports two calls to the same site: refused, then accepted
+    body, call = signed_tools_call(user, agent)
+    verdict = asyncio.run(mcp_check(second_agent, body))
+    calendar_call = {
+        "headers": {"authorization": "Bearer the-calendar-key"},
+        "destination": "calendar.test",
+    }
+    client = TestClient(create_app(second_agent, database_url="unused"))
+    answer = client.post(
+        "/adna-gateway/v1/mcp/answered",
+        json={
+            "workflow": verdict["workflow"],
+            "status": 200,
+            "body": tool_result("3 meetings"),
+            "backend_calls": [{**calendar_call, "status": 401}, {**calendar_call, "status": 200}],
+        },
+    ).json()
+    assert "body" in answer  # signed, as without them
+
+    # 2. Both are on record under the agent's call, with a fingerprint and never the key
+    refused, accepted = evidence_rows()
+    assert (refused["status_code"], refused["auth_status"]) == (401, "rejected")
+    assert (accepted["status_code"], accepted["auth_status"]) == (200, "accepted")
+    for row in (refused, accepted):
+        assert (row["source"], row["destination"]) == ("server_out", "calendar.test")
+        assert row["request_id"] == call.get_latest_envelope().signature
+        assert row["credential_id"] and "the-calendar-key" not in json.dumps(row)
+
+
 def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_found(
     user, agent, second_agent, recorded, check_rows, monkeypatch, cbac
 ):

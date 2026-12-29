@@ -94,6 +94,11 @@ always JSON: send exactly that to the caller, as application/json. On an HTTP
 or JSON-RPC error it records the error and returns {"recorded": true}: pass the
 answer through. A Service stopping the call itself sends "reason", as on /answered.
 
+An MCP server running the AgentDNA SDK asks for itself, with no Service in front.
+It also sends "backend_calls": the calls its tool made to its own backends, each as
+{"headers", "destination", "status"}. They are recorded as server_out, under the
+agent's call, as a Service's own call is.
+
 GET /health answers {"status": "ok"} while the ADNA Gateway is up.
 """
 
@@ -247,6 +252,7 @@ def create_app(
                 data.get("headers"),
                 data.get("destination", ""),
                 data.get("reason", ""),
+                data.get("backend_calls"),
             )
         )
 
@@ -527,6 +533,7 @@ async def mcp_answered(
     headers: dict | None = None,
     destination: str = "",
     reason: str = "",
+    backend_calls: list[dict] | None = None,
 ) -> dict:
     """
     The MCP server answered a tools/call. The answer, with the tool's output, is
@@ -536,7 +543,8 @@ async def mcp_answered(
     body: the JSON-RPC answer, as JSON or as an event stream; the signed answer is
     JSON either way. headers and destination: what the Service sent the
     MCP server, and where (server_out). reason: why the call failed, when the
-    Service itself stopped it after the ADNA Gateway's yes.
+    Service itself stopped it after the ADNA Gateway's yes. backend_calls: the
+    calls the tool made to its own backends, from a server running the SDK.
     """
     allowed = await _verify_allowed(adna_gateway_identity, workflow)
     call = _get_agent_tool_call(allowed) if allowed else None
@@ -553,6 +561,19 @@ async def mcp_answered(
             headers,
             destination,
             status,
+            intent_id=call.id,
+        )
+
+    # Credential rows: which keys the tool used on its own backends, under the same call
+    for backend_call in backend_calls or []:
+        await asyncio.to_thread(
+            record_call,
+            adna_gateway_identity,
+            call.get_latest_envelope(),
+            SOURCE_SERVER_OUT,
+            backend_call["headers"],
+            backend_call["destination"],
+            backend_call["status"],
             intent_id=call.id,
         )
 
