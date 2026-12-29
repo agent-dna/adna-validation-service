@@ -1,7 +1,7 @@
 services:
   kong:
     image: kong:3.9.1
-    # Kong shares the host's network: it reaches the ADNA gateway and the MCP
+    # Kong shares the host's network: it reaches the ADNA Gateway and the MCP
     # servers on 127.0.0.1, and listens there itself. Docker Desktop (macOS, Windows):
     # turn on host networking in its settings.
     network_mode: host
@@ -16,8 +16,8 @@ services:
       KONG_ADMIN_LISTEN: "off"
       STRIPE_AUTH: ${STRIPE_AUTH}                   # the apps' keys: only Kong has them
       JIRA_AUTH: ${JIRA_AUTH}
-      ADNA_GATEWAY_KEY: ${ADNA_GATEWAY_KEY}         # Kong's key for the ADNA gateway (register_resource_gateway.py)
-      RESOURCE_GATEWAY_PRIVATE_KEY: ${RESOURCE_GATEWAY_PRIVATE_KEY:-} # sealed-key: opens what the person's agent sealed to Kong
+      ADNA_GATEWAY_KEY: ${ADNA_GATEWAY_KEY}         # Kong's key for the ADNA Gateway (register_service.py)
+      SERVICE_PRIVATE_KEY: ${SERVICE_PRIVATE_KEY:-} # sealed-key: opens what the person's agent sealed to Kong
     volumes:
       - ./kong.yml:/kong/kong.yml:ro
       - ./agentdna-mcp-gateway:/kong/kong/plugins/agentdna-mcp-gateway:ro

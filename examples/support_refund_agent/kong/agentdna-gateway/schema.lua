@@ -7,8 +7,8 @@ return {
     { config = {
         type = "record",
         fields = {
-          { adna_gateway_url = { type = "string", required = true } },   -- the ADNA gateway, e.g. http://host:8810
-          -- Kong's key from scripts/register_resource_gateway.py, as "{vault://env/...}": sent on every call
+          { adna_gateway_url = { type = "string", required = true } },   -- the ADNA Gateway, e.g. http://host:8810
+          -- Kong's key from scripts/register_service.py, as "{vault://env/...}": sent on every call
           { adna_gateway_key = { type = "string", required = true, referenceable = true } },
           { timeout = { type = "number", default = 10000 } },    -- ms; no answer in time = refused
         },

@@ -1,5 +1,5 @@
 """
-The ADNA gateway as a standalone server:
+The ADNA Gateway as a standalone server:
 
     cp .env.sample .env        # then fill it in
     adna-gateway
@@ -32,7 +32,7 @@ class SettingsError(Exception):
 class Settings:
     api_key: str
     provenance_layer_url: str
-    adna_gateway_identity: str  # the name of the service's AgentDNA identity
+    adna_gateway_identity: str  # the name of the ADNA Gateway's AgentDNA identity
     database_url: str  # Postgres: the registered services (services.py)
     host: str = "127.0.0.1"
     port: int = 8810
@@ -109,7 +109,7 @@ def main() -> None:
     )
 
     print(
-        f"ADNA gateway  {settings.host}:{settings.port}  {adna_gateway_identity.get_actor_id()}",
+        f"ADNA Gateway  {settings.host}:{settings.port}  {adna_gateway_identity.get_actor_id()}",
         flush=True,
     )
     uvicorn.run(app, host=settings.host, port=settings.port)

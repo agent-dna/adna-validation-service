@@ -1,26 +1,26 @@
--- agentdna-gateway: Kong asks the ADNA gateway about every
+-- agentdna-gateway: Kong asks the ADNA Gateway about every
 -- call that carries a workflow, then does what it says. All AgentDNA work happens
--- in the ADNA gateway; this only carries the answers in and out. A call
+-- in the ADNA Gateway; this only carries the answers in and out. A call
 -- with no workflow isn't AgentDNA's: it goes on as it would without this plugin.
 -- A body too big to read is refused (413).
 --
--- Every call to the service carries Kong's registered key (X-ADNA-Gateway-Key).
+-- Every call to the ADNA Gateway carries Kong's registered key (X-ADNA-Gateway-Key).
 --
 -- Before forwarding (/check, with the app the call goes to: upstream):
 --   yes -> forward the signed method, content type and body (never the request's own).
 --          "use_sealed_credential" goes to the plugins after this one: true, and
 --          sealed-key puts the person's sealed credential on the call; false, and
 --          the route's own key plugin (env-key, ibs-key) does, as without AgentDNA
---   no  -> answer the caller with the service's status (the service already recorded it)
+--   no  -> answer the caller with the ADNA Gateway's status (the ADNA Gateway already recorded it)
 --   service unreachable or broken -> refuse (fail closed)
 --
 -- A sealed credential (x-agentdna-sealed) is never forwarded to the app, whatever
--- the answer: only the ADNA gateway reads it, and only sealed-key opens it.
+-- the answer: only the ADNA Gateway reads it, and only sealed-key opens it.
 --
 -- After the app answers (/answered), whatever the answer:
---   success -> send the caller exactly the body the service returns: the workflow, with the
+--   success -> send the caller exactly the body the ADNA Gateway returns: the workflow, with the
 --              app's answer signed inside
---   error   -> the service records it; the app's answer passes through
+--   error   -> the ADNA Gateway records it; the app's answer passes through
 --   service unreachable -> the app has already done the work, so its answer passes
 --              through unsigned. The caller's client refuses it as unsigned, but
 --              keeps it on the refusal, so the caller can look before retrying.
@@ -47,7 +47,7 @@ local function post(conf, path, data)
   return cjson.decode(reply.body)
 end
 
--- The app this route forwards to, as the service compares it: scheme, host and port
+-- The app this route forwards to, as the ADNA Gateway compares it: scheme, host and port
 local function upstream_of_route()
   local service = kong.router.get_service()
   if not service or not service.host then
@@ -74,7 +74,7 @@ function AgentDNAGateway:access(conf)
 
   local body, err = kong.request.get_raw_body()
   if not body then  -- bigger than nginx_http_client_body_buffer_size
-    return kong.response.exit(413, { error = "the call is too big for the resource gateway: " .. (err or "") })
+    return kong.response.exit(413, { error = "the call is too big for the Service: " .. (err or "") })
   end
 
   local data = cjson.decode(body)
@@ -89,7 +89,7 @@ function AgentDNAGateway:access(conf)
     upstream = upstream_of_route(),        -- the app the call goes to, for a sealed credential
   })
   if not verdict then
-    return kong.response.exit(503, { error = "the ADNA gateway did not answer" })
+    return kong.response.exit(503, { error = "the ADNA Gateway did not answer" })
   end
   if verdict.allowed ~= true then
     return kong.response.exit(verdict.status, { error = verdict.reason, code = verdict.code })
@@ -107,8 +107,8 @@ function AgentDNAGateway:access(conf)
     use_sealed_credential = verdict.use_sealed_credential == true,
     sealed_credential = sealed_credential,
   }
-  kong.service.request.enable_buffering()  -- hold the app's answer, to hand it to the service
-  kong.service.request.clear_header("Accept-Encoding")  -- the service signs the answer as text: no compression
+  kong.service.request.enable_buffering()  -- hold the app's answer, to hand it to the ADNA Gateway
+  kong.service.request.clear_header("Accept-Encoding")  -- the ADNA Gateway signs the answer as text: no compression
   kong.service.request.set_method(verdict.method)
   if verdict.encoding == "base64" then  -- a binary body (a PDF): forward the bytes
     kong.service.request.set_raw_body(ngx.decode_base64(verdict.body))

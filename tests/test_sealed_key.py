@@ -42,7 +42,7 @@ def seal(kong_key, header_value=PERSONS_KEY, lifetime_seconds=300):
     return seal_credential(
         header_value=header_value,
         intent_root="the-intent-root",
-        resource_gateway_public_key=kong_key.as_dict(private=False),
+        service_public_key=kong_key.as_dict(private=False),
         lifetime_seconds=lifetime_seconds,
         sign_as_person=lambda message: "the-persons-signature",
     )

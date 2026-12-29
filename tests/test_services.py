@@ -1,4 +1,4 @@
-"""Registered resource gateways: how a key is hashed, and found."""
+"""Registered Services: how a key is hashed, and found."""
 
 import asyncio
 
@@ -16,7 +16,7 @@ def test_a_key_is_stored_and_looked_up_as_its_sha3_256():
     assert hash_service_key("a key") != hash_service_key("another key")
 
 
-def test_only_a_registered_key_names_a_resource_gateway(monkeypatch):
+def test_only_a_registered_key_names_a_service(monkeypatch):
     looked_up = []
 
     async def get_service_name(database_url, hashed):

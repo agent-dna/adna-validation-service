@@ -1,4 +1,4 @@
-# Postgres for local development: the resource gateways registered with the ADNA gateway.
+# Postgres for local development: the Services registered with the ADNA Gateway.
 #   docker compose up -d
 # then, in .env:  DATABASE_URL=postgresql://adna:adna@127.0.0.1:5432/adna_gateway
 services:

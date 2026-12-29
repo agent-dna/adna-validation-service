@@ -1,6 +1,6 @@
 """
 The sealed_credential_upstreams table: which upstream (app) each sealed
-credential is for, recorded the first time it reaches a resource gateway, so it can only
+credential is for, recorded the first time it reaches a Service, so it can only
 ever go to that app.
 
     sealed_credential_upstreams (sealed_credential_hash TEXT PRIMARY KEY,
@@ -8,7 +8,7 @@ ever go to that app.
 
 By the SHA-256 (hex) of the sealed credential: the credential itself is never
 stored. A row is good until the sealed credential expires, then it is deleted.
-Created by the service itself, the first time a sealed credential arrives.
+Created by the ADNA Gateway itself, the first time a sealed credential arrives.
 """
 
 from __future__ import annotations

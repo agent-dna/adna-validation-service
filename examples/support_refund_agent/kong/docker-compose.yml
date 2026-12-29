@@ -11,9 +11,9 @@ services:
       KONG_ADMIN_LISTEN: "off"
       STRIPE_AUTH: ${STRIPE_AUTH}                   # the apps' keys: only Kong has them
       JIRA_AUTH: ${JIRA_AUTH}
-      ADNA_GATEWAY_KEY: ${ADNA_GATEWAY_KEY}         # Kong's key for the ADNA gateway (register_resource_gateway.py)
+      ADNA_GATEWAY_KEY: ${ADNA_GATEWAY_KEY}         # Kong's key for the ADNA Gateway (register_service.py)
       GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}         # ibs-key: Kong's password for IBS
-      RESOURCE_GATEWAY_PRIVATE_KEY: ${RESOURCE_GATEWAY_PRIVATE_KEY:-} # sealed-key, ibs-key: opens what is sealed to Kong
+      SERVICE_PRIVATE_KEY: ${SERVICE_PRIVATE_KEY:-} # sealed-key, ibs-key: opens what is sealed to Kong
     volumes:
       - ./kong.yml:/kong/kong.yml:ro
       - ./agentdna-gateway:/kong/kong/plugins/agentdna-gateway:ro
@@ -22,6 +22,6 @@ services:
       - ./env-key:/kong/kong/plugins/env-key:ro
       - ./ibs-key:/kong/kong/plugins/ibs-key:ro
     extra_hosts:
-      - "host.docker.internal:host-gateway"  # reach the ADNA gateway on Linux too
+      - "host.docker.internal:host-gateway"  # reach the ADNA Gateway on Linux too
     ports:
       - "127.0.0.1:8880:8000"

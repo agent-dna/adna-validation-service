@@ -1,14 +1,14 @@
 -- ibs-key: puts the person's own key for an app on the call, after the
--- ADNA gateway said yes. Runs right after agentdna-gateway (900).
+-- ADNA Gateway said yes. Runs right after agentdna-gateway (900).
 --
---   1. The ADNA gateway said yes, for a run (run_id), signed by someone (signer_did)
+--   1. The ADNA Gateway said yes, for a run (run_id), signed by someone (signer_did)
 --   2. IBS /token: is the signer this run's person? Then the person's key, sealed to Kong
 --   3. Open the sealed key with Kong's private key (sealed_token.lua): this run and app only
 --   4. Put the key on the call to the app
 --
 -- IBS says no: its answer goes back to the caller unchanged (status, body and
 -- Retry-After), so an agent waiting for the person to approve the app
--- (consent_required) knows to wait and try again. The ADNA gateway records
+-- (consent_required) knows to wait and try again. The ADNA Gateway records
 -- every refusal. IBS doesn't answer: the call is refused (fail closed).
 
 local http = require "resty.http"
@@ -30,7 +30,7 @@ local function deny_body(reason)
   return cjson.encode({ status = false, data = { decision = "deny", reason = reason } })
 end
 
--- Record the refusal with the ADNA gateway, then answer the caller
+-- Record the refusal with the ADNA Gateway, then answer the caller
 local function refuse(conf, allowed, status, body, reason, retry_after)
   local recorded = post(conf.adna_gateway_url .. "/adna-gateway/v1/answered", conf.timeout,
                         { workflow = allowed.workflow, status = status, reason = "IBS: " .. reason })
@@ -46,7 +46,7 @@ local function text(value)
 end
 
 function IbsKey:access(conf)
-  -- 1. Only calls the ADNA gateway said yes to. Others get no key, so the app refuses them.
+  -- 1. Only calls the ADNA Gateway said yes to. Others get no key, so the app refuses them.
   local allowed = kong.ctx.shared.agentdna
   if not allowed then
     return
@@ -75,7 +75,7 @@ function IbsKey:access(conf)
     return refuse(conf, allowed, 403, reply.body, reason, reply.headers["Retry-After"])
   end
   if not reply or reply.status ~= 200 then
-    -- IBS is down, or doesn't accept Kong (wrong password, no resource gateway key): fail closed
+    -- IBS is down, or doesn't accept Kong (wrong password, no Service key): fail closed
     kong.log.err("ibs-key: IBS /token answered ", reply and reply.status or "nothing")
     return refuse(conf, allowed, 503, deny_body("ibs_unavailable"), "ibs_unavailable")
   end
@@ -83,7 +83,7 @@ function IbsKey:access(conf)
   -- 3. Open the sealed key: only Kong can, and it must be for this run and app
   local answer = cjson.decode(reply.body)
   local sealed = type(answer) == "table" and type(answer.data) == "table" and answer.data.sealed_access_token
-  local access_token, why = sealed_token.open(sealed, conf.resource_gateway_private_key, run_id, conf.app)
+  local access_token, why = sealed_token.open(sealed, conf.service_private_key, run_id, conf.app)
   if not access_token then
     kong.log.err("ibs-key: could not use IBS's sealed key: ", why)
     return refuse(conf, allowed, 503, deny_body("sealed_key_refused"), "sealed_key_refused")

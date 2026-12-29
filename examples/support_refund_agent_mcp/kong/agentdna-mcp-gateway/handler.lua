@@ -1,6 +1,6 @@
--- agentdna-mcp-gateway: Kong asks the ADNA gateway about every
+-- agentdna-mcp-gateway: Kong asks the ADNA Gateway about every
 -- MCP tools/call that carries a workflow, then does what it says. All AgentDNA work
--- happens in the ADNA gateway; this only carries the answers in and out.
+-- happens in the ADNA Gateway; this only carries the answers in and out.
 -- Any other MCP message (initialize, tools/list, ...) and a tools/call with no
 -- workflow aren't AgentDNA's: they go on as they would without this plugin.
 -- A body too big to read is refused (413).
@@ -14,24 +14,24 @@
 -- agentdna_mcp_tools (nginx_http_lua_shared_dict). They come from the MCP server,
 -- never from the caller. A tool not listed yet through Kong goes without one.
 --
--- Every call to the service carries Kong's registered key (X-ADNA-Gateway-Key).
+-- Every call to the ADNA Gateway carries Kong's registered key (X-ADNA-Gateway-Key).
 --
 -- Before forwarding (/mcp/check, with the tool's description if known, and the
 -- MCP server the call goes to: upstream):
---   yes -> forward the tools/call the service returns (the agent's, without its workflow).
+--   yes -> forward the tools/call the ADNA Gateway returns (the agent's, without its workflow).
 --          "use_sealed_credential" goes to the plugins after this one: true, and
 --          sealed-key puts the person's sealed credential on the call; false, and
 --          the route's own key plugin (env-key) does, as without AgentDNA
---   no  -> answer the caller with the service's status (the service already recorded it)
+--   no  -> answer the caller with the ADNA Gateway's status (the ADNA Gateway already recorded it)
 --   service unreachable or broken -> refuse (fail closed)
 --
 -- A sealed credential (x-agentdna-sealed) is never forwarded to the MCP server,
--- whatever the answer: only the ADNA gateway reads it, and only sealed-key opens it.
+-- whatever the answer: only the ADNA Gateway reads it, and only sealed-key opens it.
 --
 -- After the MCP server answers (/mcp/answered), whatever the answer:
---   result -> send the caller exactly the JSON-RPC answer the service returns: the
+--   result -> send the caller exactly the JSON-RPC answer the ADNA Gateway returns: the
 --             tool's result, signed onto the agent's call
---   error  -> the service records it; the MCP server's answer passes through
+--   error  -> the ADNA Gateway records it; the MCP server's answer passes through
 --   service unreachable -> the MCP server has already done the work, so its answer
 --             passes through unsigned, and the agent's relay refuses it as unsigned.
 
@@ -134,7 +134,7 @@ local function learn_descriptions(body)
   end
 end
 
--- The MCP server this route forwards to, as the service compares it: scheme, host and port
+-- The MCP server this route forwards to, as the ADNA Gateway compares it: scheme, host and port
 local function upstream_of_route()
   local service = kong.router.get_service()
   if not service or not service.host then
@@ -162,7 +162,7 @@ function AgentDNAMCPGateway:access(conf)
 
   local body, err = kong.request.get_raw_body()
   if not body then  -- bigger than nginx_http_client_body_buffer_size
-    return kong.response.exit(413, { error = "the call is too big for the resource gateway: " .. (err or "") })
+    return kong.response.exit(413, { error = "the call is too big for the Service: " .. (err or "") })
   end
 
   local message = cjson.decode(body)
@@ -183,7 +183,7 @@ function AgentDNAMCPGateway:access(conf)
     upstream = upstream_of_route(),  -- the MCP server the call goes to, for a sealed credential
   })
   if not verdict then
-    return kong.response.exit(503, { error = "the ADNA gateway did not answer" })
+    return kong.response.exit(503, { error = "the ADNA Gateway did not answer" })
   end
   if verdict.allowed ~= true then
     return kong.response.exit(verdict.status, { error = verdict.reason, code = verdict.code })
@@ -199,8 +199,8 @@ function AgentDNAMCPGateway:access(conf)
     use_sealed_credential = verdict.use_sealed_credential == true,
     sealed_credential = sealed_credential,
   }
-  kong.service.request.enable_buffering()  -- hold the MCP server's answer, to hand it to the service
-  kong.service.request.clear_header("Accept-Encoding")  -- the service signs the answer as text: no compression
+  kong.service.request.enable_buffering()  -- hold the MCP server's answer, to hand it to the ADNA Gateway
+  kong.service.request.clear_header("Accept-Encoding")  -- the ADNA Gateway signs the answer as text: no compression
   kong.service.request.set_raw_body(verdict.body)
 end
 

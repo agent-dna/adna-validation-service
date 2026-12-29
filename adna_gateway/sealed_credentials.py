@@ -2,9 +2,9 @@
 The sealed credential check: run right after GRADE, on a call that carries a
 sealed credential (the x-agentdna-sealed header).
 
-A sealed credential is the person's own credential, locked to one resource gateway's
+A sealed credential is the person's own credential, locked to one Service's
 public key, with the person's signature on its header. Agents carry it from hop
-to hop but can't open it: only the resource gateway can. The service never opens it
+to hop but can't open it: only the Service can. The ADNA Gateway never opens it
 either. It reads the header only, and says one of three things:
 
     tampered     someone forged or moved it: refuse the whole call, code 2201
@@ -12,19 +12,19 @@ either. It reads the header only, and says one of three things:
                      1. it can't be read
                      2. root: it belongs to another intent
                      3. sig: the person who started the intent didn't sign it
-    not usable   genuine, just not for this call: the call goes on, the resource gateway
+    not usable   genuine, just not for this call: the call goes on, the Service
                  uses its own key for the app (IBS, a vault, ...), as it would
                  without AgentDNA. Normal: the SDK carries a sealed credential
                  onto every call of its intent, whichever app it goes to.
-                     4. kid: it was sealed to another resource gateway
+                     4. kid: it was sealed to another Service
                      5. exp: it has expired
-                     6. upstream: the resource gateway didn't say which app the call goes to
+                     6. upstream: the Service didn't say which app the call goes to
                      7. aud: the header names another app
                      8. first use: it was first used with another app. The first
                         app it is used with, from any hop, is recorded, and it
                         only ever goes there.
                      (or the check couldn't run: the database is down, say)
-    use          it passes: the resource gateway opens it and puts it on the call
+    use          it passes: the Service opens it and puts it on the call
 
 An upstream is compared as its origin: scheme, host and port, lowercased, the
 default port left off. "https://API.stripe.com:443/v1" is "https://api.stripe.com".
@@ -58,7 +58,7 @@ DEFAULT_PORT_BY_SCHEME = {"http": 80, "https": 443}
 class SealedCredentialVerdict:
     """What the check found: use it, don't use it (the call goes on), or refuse the call."""
 
-    use: bool  # the resource gateway opens it and puts it on the call
+    use: bool  # the Service opens it and puts it on the call
     refuse_call: bool  # it was tampered with: the whole call is refused
     reason: str = ""  # why it isn't used, or why the call is refused
 
@@ -96,7 +96,7 @@ async def check_sealed_credential(
     """
     Check a sealed credential against the call it came with. workflow: the
     call's signed workflow, already through GRADE. res_info: the registered
-    resource gateway that asked. upstream: the app the resource gateway will forward the call to.
+    Service that asked. upstream: the app the Service will forward the call to.
 
     Tampering is checked first, so a forged credential is always called forged,
     whatever else is wrong with it.
@@ -126,15 +126,15 @@ async def check_sealed_credential(
 
     # Genuine from here on: anything else only means it isn't for this call
 
-    # 4. kid: sealed to the resource gateway that is asking
+    # 4. kid: sealed to the Service that is asking
     if res_info is None or database_url is None:
         return SealedCredentialVerdict.not_usable(
-            "the service can't check a sealed credential without the resource gateway's registration"
+            "the ADNA Gateway can't check a sealed credential without the Service's registration"
         )
-    resource_gateway_kids = await services.get_resource_gateway_kids(database_url, res_info.name)
-    if protected_header.get("kid") not in resource_gateway_kids:
+    service_kids = await services.get_service_kids(database_url, res_info.name)
+    if protected_header.get("kid") not in service_kids:
         return SealedCredentialVerdict.not_usable(
-            "the sealed credential was sealed for another resource gateway"
+            "the sealed credential was sealed for another Service"
         )
 
     # 5. exp: not expired
@@ -145,11 +145,11 @@ async def check_sealed_credential(
     if expires_at <= current_time:
         return SealedCredentialVerdict.not_usable("the sealed credential has expired")
 
-    # 6. upstream: the resource gateway said which app the call goes to
+    # 6. upstream: the Service said which app the call goes to
     upstream_origin = origin_of(upstream)
     if upstream_origin is None:
         return SealedCredentialVerdict.not_usable(
-            "the resource gateway did not say which app the call goes to (upstream)"
+            "the Service did not say which app the call goes to (upstream)"
         )
 
     # 7. aud: if the header names an app, the call goes to that app

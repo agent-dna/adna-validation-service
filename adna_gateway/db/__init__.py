@@ -1,1 +1,1 @@
-"""The ADNA gateway's Postgres: everything that reads or writes it."""
+"""The ADNA Gateway's Postgres: everything that reads or writes it."""

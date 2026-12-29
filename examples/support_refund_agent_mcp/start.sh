@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start Kong, the ADNA gateway, the Stripe MCP server and both agents. Logs go to logs/.
+# Start Kong, the ADNA Gateway, the Stripe MCP server and both agents. Logs go to logs/.
 #
 #   ./start.sh
 #   python support_lead.py          (or: python support_lead.py 4822)
@@ -24,8 +24,8 @@ done
 echo "Kong            :8880"
 docker compose -p support-refund-agent-mcp --env-file .env -f kong/docker-compose.yml up -d > logs/kong.log 2>&1
 
-# 3. The ADNA gateway, the MCP servers and the two agents
-echo "ADNA gateway    :8810"
+# 3. The ADNA Gateway, the MCP servers and the two agents
+echo "ADNA Gateway    :8810"
 nohup adna-gateway > logs/adna_gateway.log 2>&1 &  # reads this folder's .env
 echo "Stripe MCP      :8813"
 nohup $PY -u stripe_mcp.py > logs/stripe_mcp.log 2>&1 &

@@ -1,6 +1,6 @@
 """
-The ADNA gateway: the AgentDNA checks for a resource gateway that can't run them itself
-(Azure APIM, Apigee, AWS API Gateway, Kong, Envoy). The resource gateway keeps routing
+The ADNA Gateway: the AgentDNA checks for a Service that can't run them itself
+(Azure APIM, Apigee, AWS API Gateway, Kong, Envoy). The Service keeps routing
 and forwarding; it sends each call here first and does what the answer says.
 
     app = create_app(adna_gateway_identity, database_url=database_url,
@@ -8,11 +8,11 @@ and forwarding; it sends each call here first and does what the answer says.
 
 cbac_url None turns CBAC off.
 
-Every resource gateway is registered (scripts/register_resource_gateway.py) and sends its key on /check and
+Every Service is registered (scripts/register_service.py) and sends its key on /check and
 /mcp/check, in the X-ADNA-Gateway-Key header. Without a registered key the answer is
 401 {"error": "..."}, and nothing is checked, signed or recorded.
 
-1. Before forwarding, the resource gateway sends:
+1. Before forwarding, the Service sends:
 
     POST /adna-gateway/v1/check   {"path": "/github/repos/o/r/issues?x=1", "body": "<the raw request body>",
                    "headers": {<what the caller sent>},                    # headers: for the credential row
@@ -20,9 +20,9 @@ Every resource gateway is registered (scripts/register_resource_gateway.py) and 
 
 A call that carries a sealed credential (x-agentdna-sealed in headers) has it
 checked right after GRADE (sealed_credentials.py). Tampered with: the call is
-refused, code 2201. Genuine but not for this call (another app, another resource gateway,
+refused, code 2201. Genuine but not for this call (another app, another Service,
 expired): the call goes on, with "use_sealed_credential": false. Every yes says
-which, so the resource gateway follows one flag:
+which, so the Service follows one flag:
 
     "use_sealed_credential": true    open the sealed credential, put it on Authorization
     "use_sealed_credential": false   use the route's own key (IBS, a vault, ...), as
@@ -36,34 +36,34 @@ and gets back a yes:
      "workflow": "...", "run_id": "...", "signer_did": "...", "use_sealed_credential": false}
 
 Forward method, path, content_type and body to the app, never the request's
-own, and keep workflow (it ends in the service's signed "allowed"). If encoding is
+own, and keep workflow (it ends in the ADNA Gateway's signed "allowed"). If encoding is
 "base64", the body is binary: decode it before forwarding. Or a no:
 
     {"allowed": false, "status": 403, "reason": "...", "code": 1001}
 
 Answer the caller with that status. The refusal is already signed and recorded.
 
-2. When the app answers, whatever the answer, the resource gateway sends:
+2. When the app answers, whatever the answer, the Service sends:
 
     POST /adna-gateway/v1/answered   {"workflow": "<the workflow from /check>", "status": 201, "content_type": "...", "body": "...",
-                      "encoding": "base64", "headers": {<what the resource gateway sent the app>},
+                      "encoding": "base64", "headers": {<what the Service sent the app>},
                       "destination": "<the app's URL>"}
 
 encoding: send "base64" with the body base64-encoded, so binary answers (a PDF)
 arrive intact, or leave it out for a text body.
 
-On success the service signs the app's answer onto its "allowed" and returns
-{"body": {...}}: send exactly that to the caller. On an error the service
+On success the ADNA Gateway signs the app's answer onto its "allowed" and returns
+{"body": {...}}: send exactly that to the caller. On an error the ADNA Gateway
 signs and records it, and returns {"recorded": true}: pass the app's answer through.
-If the resource gateway itself stops the call after the service's yes (no key, say), it
+If the Service itself stops the call after the ADNA Gateway's yes (no key, say), it
 sends {"workflow", "status": 403, "reason": "..."} and the reason is recorded.
 
-MCP: for a resource gateway in front of MCP servers, the same two calls, for a JSON-RPC
+MCP: for a Service in front of MCP servers, the same two calls, for a JSON-RPC
 tools/call whose params._meta.agentdna holds a signed workflow. Other MCP
 messages (initialize, tools/list, ...) and calls without a workflow aren't
-AgentDNA's: the resource gateway handles them as it would without AgentDNA.
+AgentDNA's: the Service handles them as it would without AgentDNA.
 
-1. Before forwarding, the resource gateway sends:
+1. Before forwarding, the Service sends:
 
     POST /adna-gateway/v1/mcp/check   {"body": "<the raw JSON-RPC request>", "headers": {<what the caller sent>},
                                      "upstream": "<the MCP server's URL>",
@@ -80,21 +80,21 @@ workflow), and keep workflow. Or a no, as on /check: answer the caller with that
     {"allowed": false, "status": 403, "reason": "...", "code": 1001}
 
 description is optional, and unused: CBAC takes tool descriptions from its own
-policies. It is still accepted, so resource gateways that send it keep working.
+policies. It is still accepted, so Services that send it keep working.
 
-2. When the MCP server answers, whatever the answer, the resource gateway sends:
+2. When the MCP server answers, whatever the answer, the Service sends:
 
     POST /adna-gateway/v1/mcp/answered   {"workflow": "<the workflow from /mcp/check>", "status": 200,
                           "body": "<the raw JSON-RPC answer>", "headers": {...}, "destination": "..."}
 
 The MCP server may answer with JSON or as an event stream (text/event-stream):
-send its body as it came. On a result, the service signs it, with the tool's
+send its body as it came. On a result, the ADNA Gateway signs it, with the tool's
 output, onto the agent's call and returns {"body": "<the JSON-RPC answer>"},
 always JSON: send exactly that to the caller, as application/json. On an HTTP
 or JSON-RPC error it records the error and returns {"recorded": true}: pass the
-answer through. A resource gateway stopping the call itself sends "reason", as on /answered.
+answer through. A Service stopping the call itself sends "reason", as on /answered.
 
-GET /health answers {"status": "ok"} while the service is up.
+GET /health answers {"status": "ok"} while the ADNA Gateway is up.
 """
 
 from __future__ import annotations
@@ -178,8 +178,8 @@ def create_app(
     cbac_key: str = "",
 ) -> Starlette:
     """
-    The ADNA gateway. adna_gateway_identity is the service's own AgentDNA
-    identity. database_url: Postgres, with the registered resource gateways. cbac_url and cbac_key:
+    The ADNA Gateway. adna_gateway_identity is the ADNA Gateway's own AgentDNA
+    identity. database_url: Postgres, with the registered Services. cbac_url and cbac_key:
     the CBAC service (cbac.py), or cbac_url None for CBAC off.
     """
 
@@ -278,9 +278,9 @@ async def check(
 ) -> dict:
     """
     Run every check on one call. The first no stops it. cbac_url None: CBAC is off.
-    headers: what the caller sent the resource gateway, for the credential row (server_out),
+    headers: what the caller sent the Service, for the credential row (server_out),
     recorded once the checks are done, with what each one found.
-    res_info: the registered resource gateway that asked, for the same row.
+    res_info: the registered Service that asked, for the same row.
     database_url and upstream: for a sealed credential in headers, the registered
     keys and first uses to check it against, and the app the call goes to.
     """
@@ -357,7 +357,7 @@ async def check(
             "body": body,
             "encoding": encoding,
             "workflow": allowed.serialize(),
-            # The person's run, and who signed its first step: a resource gateway sends both to IBS
+            # The person's run, and who signed its first step: a Service sends both to IBS
             # (/user-auth/v1/token or /check), which checks the signer is that run's person
             "run_id": workflow.get_root_envelope().run_id,
             "signer_did": workflow.get_root_envelope().from_,
@@ -380,19 +380,19 @@ async def answered(
     encoding: str = "",
 ) -> dict:
     """
-    The app answered. On success the app's answer is signed onto the service's
+    The app answered. On success the app's answer is signed onto the ADNA Gateway's
     "allowed", and the body to send back is returned. On an error, the error is
-    signed and recorded. Only the service's own, genuine "allowed" is accepted, so
+    signed and recorded. Only the ADNA Gateway's own, genuine "allowed" is accepted, so
     nobody else can get an answer signed.
 
-    headers and destination: what the resource gateway sent the app, and where, for the
-    credential row (server_out). reason: why the call failed, when the resource gateway
-    itself stopped it after the service's yes (no key for the app, say).
-    encoding: "base64" if the resource gateway sent the body base64-encoded.
+    headers and destination: what the Service sent the app, and where, for the
+    credential row (server_out). reason: why the call failed, when the Service
+    itself stopped it after the ADNA Gateway's yes (no key for the app, say).
+    encoding: "base64" if the Service sent the body base64-encoded.
     """
     allowed = await _verify_allowed(adna_gateway_identity, workflow)
     if allowed is None:
-        return {"error": 'not an "allowed" this service signed'}
+        return {"error": 'not an "allowed" the ADNA Gateway signed'}
 
     # Credential row: which key went to the app, and what the app said about it.
     # Filed under the agent's call, like the rows before it.
@@ -442,9 +442,9 @@ async def mcp_check(
 ) -> dict:
     """
     Run every check on one MCP tools/call, as check does on a REST call. The first no stops it.
-    body: the JSON-RPC request the agent sent. headers: what it sent the resource gateway, for the
+    body: the JSON-RPC request the agent sent. headers: what it sent the Service, for the
     credential row (server_out), recorded once the checks are done, with what each one found.
-    res_info: the registered resource gateway that asked, for the credential row.
+    res_info: the registered Service that asked, for the credential row.
     database_url and upstream: as on check, for a sealed credential in headers.
     """
     opened = _parse_tools_call(body)
@@ -511,7 +511,7 @@ async def mcp_check(
             "allowed": True,
             "body": json.dumps(_strip_workflow(request)),
             "workflow": allowed.serialize(),
-            "run_id": workflow.get_root_envelope().run_id,  # the person's run: a resource gateway can fetch keys for it
+            "run_id": workflow.get_root_envelope().run_id,  # the person's run: a Service can fetch keys for it
             **_sealed_credential_answer(sealed_credential_verdict),
         }
     finally:
@@ -531,17 +531,17 @@ async def mcp_answered(
     """
     The MCP server answered a tools/call. The answer, with the tool's output, is
     signed onto the agent's call: the agent's relay accepts nothing else. Only the
-    service's own, genuine "allowed" for a tools/call is accepted, as on /answered.
+    ADNA Gateway's own, genuine "allowed" for a tools/call is accepted, as on /answered.
 
     body: the JSON-RPC answer, as JSON or as an event stream; the signed answer is
-    JSON either way. headers and destination: what the resource gateway sent the
+    JSON either way. headers and destination: what the Service sent the
     MCP server, and where (server_out). reason: why the call failed, when the
-    resource gateway itself stopped it after the service's yes.
+    Service itself stopped it after the ADNA Gateway's yes.
     """
     allowed = await _verify_allowed(adna_gateway_identity, workflow)
     call = _get_agent_tool_call(allowed) if allowed else None
     if call is None:
-        return {"error": 'not an "allowed" this service signed for a tools/call'}
+        return {"error": 'not an "allowed" the ADNA Gateway signed for a tools/call'}
 
     # Credential row: which key went to the MCP server, filed under the agent's call
     if headers is not None:
@@ -644,18 +644,18 @@ async def _run_sealed_credential_check(
 
 def _sealed_credential_answer(verdict: SealedCredentialVerdict | None) -> dict:
     """
-    What a yes tells the resource gateway about the sealed credential. Always the flag,
-    so the resource gateway follows it without looking for the header itself.
+    What a yes tells the Service about the sealed credential. Always the flag,
+    so the Service follows it without looking for the header itself.
     """
     # 1. No sealed credential on the call: nothing to open
     if verdict is None:
         return {"use_sealed_credential": False}
 
-    # 2. Not for this call: the resource gateway uses the route's own key
+    # 2. Not for this call: the Service uses the route's own key
     if not verdict.use:
         return {"use_sealed_credential": False, "sealed_credential_reason": verdict.reason}
 
-    # 3. For this call: the resource gateway opens it
+    # 3. For this call: the Service opens it
     return {"use_sealed_credential": True}
 
 
@@ -737,7 +737,7 @@ async def _record_auth_evidence(
     """
     Credential row: which key arrived with this call, and what each check found
     (checks, in the order they ran). Filed under the agent's signed step, the workflow's newest.
-    The service doesn't judge the key, so its status is unknown, as at an MCP server.
+    The ADNA Gateway doesn't judge the key, so its status is unknown, as at an MCP server.
     """
     await asyncio.to_thread(
         record_call,
@@ -757,7 +757,7 @@ def _unauthorized_response() -> JSONResponse:
 
 
 async def _verify_allowed(adna_gateway_identity: AgentDNA, workflow: str) -> IntentWorkflow | None:
-    """The workflow, if it ends in an "allowed" this service signed, and checks out. Else None."""
+    """The workflow, if it ends in an "allowed" the ADNA Gateway signed, and checks out. Else None."""
     try:
         allowed = load_workflow(json.loads(workflow))
         tip = allowed.get_latest_envelope()
@@ -805,7 +805,7 @@ def _strip_workflow(request: dict) -> dict:
 
 
 def _get_agent_tool_call(allowed: IntentWorkflow) -> IntentWorkflow | None:
-    """The agent's tools/call under the service's "allowed", as a workflow of its own. None if
+    """The agent's tools/call under the ADNA Gateway's "allowed", as a workflow of its own. None if
     the step under it is not a tools/call."""
     parents = allowed.get_latest_envelope().parent_envelope or []
     if not parents:

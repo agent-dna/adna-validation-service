@@ -11,7 +11,7 @@ services:
         paths: ["/stripe"]
         strip_path: true
     plugins:
-      # Stripe's key, from STRIPE_AUTH in .env, only on calls the ADNA gateway allowed
+      # Stripe's key, from STRIPE_AUTH in .env, only on calls the ADNA Gateway allowed
       - name: env-key
         config:
           key: "{vault://env/stripe-auth}"
@@ -23,7 +23,7 @@ services:
         paths: ["/jira"]
         strip_path: true
     plugins:
-      # Jira's key, from JIRA_AUTH in .env, only on calls the ADNA gateway allowed
+      # Jira's key, from JIRA_AUTH in .env, only on calls the ADNA Gateway allowed
       - name: env-key
         config:
           key: "{vault://env/jira-auth}"
@@ -33,11 +33,11 @@ plugins:
   - name: agentdna-gateway
     config:
       adna_gateway_url: http://host.docker.internal:8810
-      adna_gateway_key: "{vault://env/adna-gateway-key}"   # from scripts/register_resource_gateway.py
+      adna_gateway_key: "{vault://env/adna-gateway-key}"   # from scripts/register_service.py
 
   # The person's own credential, from the sealed credential their agent carried,
-  # when the ADNA gateway says to use it. Otherwise the route's env-key runs.
+  # when the ADNA Gateway says to use it. Otherwise the route's env-key runs.
   - name: sealed-key
     config:
-      resource_gateway_private_key: "{vault://env/resource-gateway-private-key}"
+      service_private_key: "{vault://env/service-private-key}"
       adna_gateway_url: http://host.docker.internal:8810

@@ -120,9 +120,9 @@ def check_rows(monkeypatch):
 
 
 @pytest.fixture
-def resource_gateway(monkeypatch):
+def registered_service(monkeypatch):
     """
-    One registered resource_gateway, "Support Kong", in place of Postgres: the database_url for
+    One registered registered_service, "Support Kong", in place of Postgres: the database_url for
     create_app, its key's hash, and the headers it sends (X-ADNA-Gateway-Key) on /check
     and /mcp/check.
     """
@@ -166,15 +166,15 @@ def sealing(monkeypatch):
     the SDK's own outgoing sealing. The registered kids and first uses are kept
     here instead of Postgres.
     """
-    resource_gateway_key = ECKey.generate_key("P-256", parameters={"kid": "gw-1"})
+    service_ec_key = ECKey.generate_key("P-256", parameters={"kid": "gw-1"})
 
-    # The SDK seals to the resource gateway set for the whole process; put it back after the test
+    # The SDK seals to the Service set for the whole process; put it back after the test
     monkeypatch.setattr(
         configuration,
-        "_resource_gateway_public_key",
-        configuration.resource_gateway_public_key(),
+        "_service_public_key",
+        configuration.service_public_key(),
     )
-    agentdna.configure(resource_gateway_public_key=resource_gateway_key.as_dict(private=False))
+    agentdna.configure(service_public_key=service_ec_key.as_dict(private=False))
     person = AgentDNA(
         name=f"user-test-{secrets.token_hex(8)}",
         type=ACTOR_TYPE_USER,
@@ -185,14 +185,14 @@ def sealing(monkeypatch):
     )
     first_uses = {}
 
-    async def get_resource_gateway_kids(database_url, name):
+    async def get_service_kids(database_url, name):
         return {"gw-1"} if name == "Support Kong" else set()
 
     async def get_or_record_upstream(database_url, sealed_hash, upstream, expires_at, now):
         return first_uses.setdefault(sealed_hash, upstream)
 
-    monkeypatch.setattr(services, "get_resource_gateway_kids", get_resource_gateway_kids)
+    monkeypatch.setattr(services, "get_service_kids", get_service_kids)
     monkeypatch.setattr(
         sealed_credential_upstreams, "get_or_record_upstream", get_or_record_upstream
     )
-    return SimpleNamespace(person=person, resource_gateway_key=resource_gateway_key)
+    return SimpleNamespace(person=person, service_ec_key=service_ec_key)
