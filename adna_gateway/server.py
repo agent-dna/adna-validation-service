@@ -30,7 +30,7 @@ class SettingsError(Exception):
 
 @dataclass(frozen=True)
 class Settings:
-    admin_service_key: str  # registers the ADNA Gateway as an admin service (admin:gateway)
+    admin_service_key: str  # registers the ADNA Gateway (admin:gateway), checks the safelist
     provenance_layer_url: str
     adna_gateway_identity: str  # the name of the ADNA Gateway's AgentDNA identity
     database_url: str  # Postgres: the registered services (services.py)
@@ -114,6 +114,7 @@ def main() -> None:
     )
     app = create_app(
         adna_gateway_identity,
+        admin_service_key=settings.admin_service_key,
         database_url=settings.database_url,
         cbac_url=settings.cbac_url if settings.cbac_enabled else None,
         cbac_key=settings.cbac_key,

@@ -100,6 +100,7 @@ def test_mcp_check_accepts_a_tools_description_but_does_not_send_it_to_cbac(
     body, _ = signed_tools_call(user, agent)
     app = create_app(
         second_agent,
+        admin_service_key="the-admin-service-key",
         database_url=registered_service.database_url,
         cbac_url=cbac.url,
         cbac_key=cbac.key,
@@ -128,7 +129,9 @@ def test_mcp_check_refusals_are_signed_and_recorded(
     assert recorded[-1].get_latest_envelope().payload == "CBAC said deny (4101)"
 
     # Someone in the workflow not safelisted
-    monkeypatch.setattr(validator, "_fetch_denylist", lambda url, actor_ids: [agent.get_actor_id()])
+    monkeypatch.setattr(
+        validator, "_fetch_denylist", lambda url, actor_ids, key: [agent.get_actor_id()]
+    )
     verdict = asyncio.run(mcp_check(second_agent, body))
     assert verdict["code"] == ADMIN_SAFELIST_CHECK_FAILED
 
@@ -316,7 +319,11 @@ def test_mcp_answered_signs_nothing_on_a_step_that_is_not_its_own_allowed_for_a_
 
 def test_mcp_answers_over_http(user, agent, second_agent, recorded, registered_service):
     client = TestClient(
-        create_app(second_agent, database_url=registered_service.database_url),
+        create_app(
+            second_agent,
+            admin_service_key="the-admin-service-key",
+            database_url=registered_service.database_url,
+        ),
         headers=registered_service.headers,
     )
     body, _ = signed_tools_call(user, agent)
@@ -382,10 +389,12 @@ def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_fou
     cbac_down = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
     cbac.answer, cbac.error = ("allow", 4301), None
     not_genuine = asyncio.run(mcp_check(second_agent, forged, cbac.url, cbac.key, key))
-    monkeypatch.setattr(validator, "_fetch_denylist", lambda url, actor_ids: [agent.get_actor_id()])
+    monkeypatch.setattr(
+        validator, "_fetch_denylist", lambda url, actor_ids, key: [agent.get_actor_id()]
+    )
     not_safelisted = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
 
-    def admin_down(url, actor_ids):
+    def admin_down(url, actor_ids, key):
         raise ConnectionError("provenance layer down")
 
     monkeypatch.setattr(validator, "_fetch_denylist", admin_down)
@@ -423,7 +432,13 @@ def test_mcp_check_records_no_credential_row_without_headers_or_a_signed_call(
 def test_mcp_check_answers_only_a_registered_service_and_records_which_one_asked(
     user, agent, second_agent, recorded, registered_service, check_rows
 ):
-    client = TestClient(create_app(second_agent, database_url=registered_service.database_url))
+    client = TestClient(
+        create_app(
+            second_agent,
+            admin_service_key="the-admin-service-key",
+            database_url=registered_service.database_url,
+        )
+    )
     body, _ = signed_tools_call(user, agent)
     call = {"body": body, "headers": {"Authorization": "Bearer the-agents-key"}}
 

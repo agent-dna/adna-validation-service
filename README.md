@@ -27,7 +27,7 @@ Every setting comes from the `.env` file in the current directory, and only from
 
 | Setting | |
 |---|---|
-| `ADMIN_SERVICE_KEY`, `PROVENANCE_LAYER_URL` | Required. The ADNA Gateway registers with the provenance layer as an admin service (`admin:gateway`) using this key. |
+| `ADMIN_SERVICE_KEY`, `PROVENANCE_LAYER_URL` | Required. The ADNA Gateway registers with the provenance layer as an admin service (`admin:gateway`) using this key, and sends it with every safelist check. |
 | `ADNA_GATEWAY_IDENTITY` | Required. The name of the ADNA Gateway's AgentDNA identity. |
 | `DATABASE_URL` | Required. Postgres, with the registered Services. [docker-compose.yml](docker-compose.yml) runs one locally. The ADNA Gateway creates its tables at start if they're missing, and doesn't start if it can't reach the database. |
 | `HOST`, `PORT` | Where the server listens. Default `127.0.0.1`, `8810`. |
