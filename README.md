@@ -54,7 +54,7 @@ The `kid` is the key's own `kid` if it has one, so a key already in use keeps th
 
 Calls without a workflow aren't AgentDNA's: the Service handles them as it would without AgentDNA. If the ADNA Gateway can't be reached, calls with a workflow are refused. The full request and answer formats are in [adna_gateway/validator.py](adna_gateway/validator.py). `GET /health` answers `{"status": "ok"}` while the ADNA Gateway is up.
 
-With `AGENTDNA_AUTH_EVIDENCE` on, the ADNA Gateway also writes credential rows, both as `server_out`: on `/check` and `/mcp/check`, the key that reached the Service, with what each check found (`checks`) and which registered Service asked (`res_info`); on `/answered` and `/mcp/answered`, the key the Service sent to the app.
+With `AGENTDNA_AUTH_EVIDENCE` on, the ADNA Gateway also writes credential rows. On `/check` and `/mcp/check`, as `server_in`: the key that reached the Service, with what each check found (`checks`) and which registered Service asked (`res_info`). On `/answered` and `/mcp/answered`, as `server_out`: the key the Service sent to the app. An MCP server running the AgentDNA SDK also sends `backend_calls` on `/mcp/answered`: the calls its tool made to its own backends (`headers`, `destination`, `status`). Each is written as `server_out`, under the agent's call.
 
 ### MCP gateways
 

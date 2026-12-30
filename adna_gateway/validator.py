@@ -94,6 +94,11 @@ always JSON: send exactly that to the caller, as application/json. On an HTTP
 or JSON-RPC error it records the error and returns {"recorded": true}: pass the
 answer through. A Service stopping the call itself sends "reason", as on /answered.
 
+An MCP server running the AgentDNA SDK asks for itself, with no Service in front.
+It also sends "backend_calls": the calls its tool made to its own backends, each as
+{"headers", "destination", "status"}. They are recorded as server_out, under the
+agent's call, as a Service's own call is.
+
 GET /health answers {"status": "ok"} while the ADNA Gateway is up.
 """
 
@@ -138,6 +143,7 @@ from agentdna.http import (
     workflow_to_body,
 )
 from agentdna.mcp.metadata import AGENTDNA_META_KEY, workflow_from_metadata, workflow_to_metadata
+from agentdna.mcp.server.observer import SOURCE_SERVER_IN
 from agentdna.types import VERIFY_HEAVY, VERIFY_LIGHT, IntentWorkflow, load_workflow
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -255,6 +261,7 @@ def create_app(
                 data.get("headers"),
                 data.get("destination", ""),
                 data.get("reason", ""),
+                data.get("backend_calls"),
             )
         )
 
@@ -287,7 +294,7 @@ async def check(
 ) -> dict:
     """
     Run every check on one call. The first no stops it. cbac_url None: CBAC is off.
-    headers: what the caller sent the Service, for the credential row (server_out),
+    headers: what the caller sent the Service, for the credential row (server_in),
     recorded once the checks are done, with what each one found.
     res_info: the registered Service that asked, for the same row.
     admin_service_key: for the safelist check.
@@ -455,7 +462,7 @@ async def mcp_check(
     """
     Run every check on one MCP tools/call, as check does on a REST call. The first no stops it.
     body: the JSON-RPC request the agent sent. headers: what it sent the Service, for the
-    credential row (server_out), recorded once the checks are done, with what each one found.
+    credential row (server_in), recorded once the checks are done, with what each one found.
     res_info: the registered Service that asked, for the credential row.
     admin_service_key: for the safelist check.
     database_url and upstream: as on check, for a sealed credential in headers.
@@ -541,6 +548,7 @@ async def mcp_answered(
     headers: dict | None = None,
     destination: str = "",
     reason: str = "",
+    backend_calls: list[dict] | None = None,
 ) -> dict:
     """
     The MCP server answered a tools/call. The answer, with the tool's output, is
@@ -550,7 +558,8 @@ async def mcp_answered(
     body: the JSON-RPC answer, as JSON or as an event stream; the signed answer is
     JSON either way. headers and destination: what the Service sent the
     MCP server, and where (server_out). reason: why the call failed, when the
-    Service itself stopped it after the ADNA Gateway's yes.
+    Service itself stopped it after the ADNA Gateway's yes. backend_calls: the
+    calls the tool made to its own backends, from a server running the SDK.
     """
     allowed = await _verify_allowed(adna_gateway_identity, workflow)
     call = _get_agent_tool_call(allowed) if allowed else None
@@ -567,6 +576,19 @@ async def mcp_answered(
             headers,
             destination,
             status,
+            intent_id=call.id,
+        )
+
+    # Credential rows: which keys the tool used on its own backends, under the same call
+    for backend_call in backend_calls or []:
+        await asyncio.to_thread(
+            record_call,
+            adna_gateway_identity,
+            call.get_latest_envelope(),
+            SOURCE_SERVER_OUT,
+            backend_call["headers"],
+            backend_call["destination"],
+            backend_call["status"],
             intent_id=call.id,
         )
 
@@ -759,7 +781,7 @@ async def _record_auth_evidence(
         record_call,
         adna_gateway_identity,
         workflow.get_latest_envelope(),
-        SOURCE_SERVER_OUT,
+        SOURCE_SERVER_IN,
         headers,
         adna_gateway_identity.get_actor_id(),
         intent_id=workflow.id,
