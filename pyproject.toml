@@ -18,7 +18,7 @@ authors = [
 ]
 
 dependencies = [
-  "agent-dna>=0.8.0b2",  # 0.8.0b2: checks on server_in, status_code; 0.8: sealing, agentdna.configure, is_signed_by_person
+  "agent-dna>=0.8.0b3",  # 0.8: sealing, agentdna.configure, is_signed_by_person
   "joserfc>=1.7.5",  # scripts/register_service.py: reads or makes the Service's key pair
   "psycopg[binary]>=3.2",
   "python-dotenv>=1.0.0",

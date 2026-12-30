@@ -3,10 +3,10 @@ The ADNA Gateway: the AgentDNA checks for a Service that can't run them itself
 (Azure APIM, Apigee, AWS API Gateway, Kong, Envoy). The Service keeps routing
 and forwarding; it sends each call here first and does what the answer says.
 
-    app = create_app(adna_gateway_identity, database_url=database_url,
-                     cbac_url=cbac_url, cbac_key=cbac_key)   # run with any ASGI server, e.g. uvicorn
+    app = create_app(adna_gateway_identity, admin_service_key=admin_service_key,
+                     database_url=database_url, cbac_url=cbac_url, cbac_key=cbac_key)
 
-cbac_url None turns CBAC off.
+Run it with any ASGI server, e.g. uvicorn. cbac_url None turns CBAC off.
 
 Every Service is registered (scripts/register_service.py) and sends its key on /check and
 /mcp/check, in the X-ADNA-Gateway-Key header. Without a registered key the answer is
@@ -160,6 +160,10 @@ from adna_gateway.services import SERVICE_KEY_HEADER, find_service
 
 API_PREFIX = "/adna-gateway/v1"
 
+# The safelist check, on the provenance layer
+SAFELIST_PATH = "/core/v1/admin/safelist"
+ADMIN_SERVICE_KEY_HEADER = "X-Admin-Service-Key"
+
 
 def _skipped_checks(has_sealed_credential: bool = False) -> dict[str, Check]:
     """
@@ -179,13 +183,15 @@ def _skipped_checks(has_sealed_credential: bool = False) -> dict[str, Check]:
 def create_app(
     adna_gateway_identity,
     *,
+    admin_service_key: str,
     database_url: str,
     cbac_url: str | None = None,
     cbac_key: str = "",
 ) -> Starlette:
     """
     The ADNA Gateway. adna_gateway_identity is the ADNA Gateway's own AgentDNA
-    identity. database_url: Postgres, with the registered Services. cbac_url and cbac_key:
+    identity. admin_service_key: ADMIN_SERVICE_KEY, sent with every safelist check.
+    database_url: Postgres, with the registered Services. cbac_url and cbac_key:
     the CBAC service (cbac.py), or cbac_url None for CBAC off.
     """
 
@@ -203,6 +209,7 @@ def create_app(
                 cbac_key,
                 data.get("headers"),
                 res_info,
+                admin_service_key=admin_service_key,
                 database_url=database_url,
                 upstream=data.get("upstream"),
             )
@@ -237,6 +244,7 @@ def create_app(
                 cbac_key,
                 data.get("headers"),
                 res_info,
+                admin_service_key=admin_service_key,
                 database_url=database_url,
                 upstream=data.get("upstream"),
             )
@@ -280,6 +288,7 @@ async def check(
     headers: dict | None = None,
     res_info: ResInfo | None = None,
     *,
+    admin_service_key: str = "",
     database_url: str | None = None,
     upstream: str | None = None,
 ) -> dict:
@@ -288,6 +297,7 @@ async def check(
     headers: what the caller sent the Service, for the credential row (server_in),
     recorded once the checks are done, with what each one found.
     res_info: the registered Service that asked, for the same row.
+    admin_service_key: for the safelist check.
     database_url and upstream: for a sealed credential in headers, the registered
     keys and first uses to check it against, and the app the call goes to.
     """
@@ -345,6 +355,7 @@ async def check(
             cbac_url,
             cbac_key,
             checks,
+            admin_service_key,
         )
         if refused:
             return refused
@@ -444,6 +455,7 @@ async def mcp_check(
     headers: dict | None = None,
     res_info: ResInfo | None = None,
     *,
+    admin_service_key: str = "",
     database_url: str | None = None,
     upstream: str | None = None,
 ) -> dict:
@@ -452,6 +464,7 @@ async def mcp_check(
     body: the JSON-RPC request the agent sent. headers: what it sent the Service, for the
     credential row (server_in), recorded once the checks are done, with what each one found.
     res_info: the registered Service that asked, for the credential row.
+    admin_service_key: for the safelist check.
     database_url and upstream: as on check, for a sealed credential in headers.
     """
     opened = _parse_tools_call(body)
@@ -504,6 +517,7 @@ async def mcp_check(
             cbac_url,
             cbac_key,
             checks,
+            admin_service_key,
         )
         if refused:
             return refused
@@ -689,6 +703,7 @@ async def _run_safelist_and_cbac(
     cbac_url: str | None,
     cbac_key: str,
     checks: dict[str, Check],
+    admin_service_key: str,
 ) -> dict | None:
     """
     The safelist and CBAC checks, the same for a REST call and a tools/call. A refusal, or None.
@@ -702,6 +717,7 @@ async def _run_safelist_and_cbac(
             _fetch_denylist,
             adna_gateway_identity.provenance.provenance_url,
             workflow.list_actors(),
+            admin_service_key,
         )
     except Exception as error:
         reason = f"could not check the safelist: {error}"
@@ -890,10 +906,13 @@ async def _record_refusal(
     return {"allowed": False, "status": 403, "reason": reason, "code": code}
 
 
-def _fetch_denylist(provenance_url: str, actor_ids: list[str]) -> list[str]:
-    """The actors the provenance layer has not safelisted: the same request as the MCP server's."""
+def _fetch_denylist(provenance_url: str, actor_ids: list[str], admin_service_key: str) -> list[str]:
+    """The actors the provenance layer has not safelisted. Without the key it answers 401."""
     response = requests.post(
-        urljoin(provenance_url, "/core/v1/admin/safelist"), json={"dids": actor_ids}, timeout=30
+        urljoin(provenance_url, SAFELIST_PATH),
+        json={"dids": actor_ids},
+        headers={ADMIN_SERVICE_KEY_HEADER: admin_service_key},
+        timeout=60,
     )
     response.raise_for_status()
     answer = response.json()

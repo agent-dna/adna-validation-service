@@ -30,7 +30,7 @@ class SettingsError(Exception):
 
 @dataclass(frozen=True)
 class Settings:
-    admin_service_key: str  # registers the ADNA Gateway as an admin service (admin:gateway)
+    admin_service_key: str  # registers the ADNA Gateway (admin:gateway), checks the safelist
     provenance_layer_url: str
     adna_gateway_identity: str  # the name of the ADNA Gateway's AgentDNA identity
     database_url: str  # Postgres: the registered services (services.py)
@@ -82,11 +82,13 @@ def load_settings(env_file: Path) -> Settings:
 
 
 def main() -> None:
+    import psycopg
     import uvicorn
     from agentdna.core import AgentDNA
     from agentdna.types import ACTOR_TYPE_ADMIN_GATEWAY
     from dotenv import load_dotenv
 
+    from adna_gateway.db import create_tables
     from adna_gateway.validator import create_app
 
     env_file = Path(ENV_FILE)
@@ -96,6 +98,14 @@ def main() -> None:
         raise SystemExit(f"adna-gateway: {error}") from None
     load_dotenv(env_file, override=True)  # the SDK reads its own settings (AGENTDNA_AUTH_EVIDENCE)
 
+    # The tables, before the first request: a wrong DATABASE_URL stops it here
+    try:
+        create_tables(settings.database_url)
+    except psycopg.Error as error:
+        raise SystemExit(
+            f"adna-gateway: could not set up the database (DATABASE_URL): {error}"
+        ) from None
+
     adna_gateway_identity = AgentDNA(
         name=settings.adna_gateway_identity,
         type=ACTOR_TYPE_ADMIN_GATEWAY,
@@ -104,6 +114,7 @@ def main() -> None:
     )
     app = create_app(
         adna_gateway_identity,
+        admin_service_key=settings.admin_service_key,
         database_url=settings.database_url,
         cbac_url=settings.cbac_url if settings.cbac_enabled else None,
         cbac_key=settings.cbac_key,
