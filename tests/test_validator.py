@@ -22,6 +22,7 @@ from agentdna.http import (
     workflow_from_body,
     workflow_to_body,
 )
+from agentdna.mcp.metadata import workflow_to_metadata
 from agentdna.types import load_workflow
 from starlette.testclient import TestClient
 
@@ -130,7 +131,7 @@ def test_validator_refusals_are_signed_and_recorded(
     monkeypatch.setattr(
         validator,
         "_fetch_denylist",
-        lambda url, actor_ids: asked.extend(actor_ids) or [agent.get_actor_id()],
+        lambda url, actor_ids, key: asked.extend(actor_ids) or [agent.get_actor_id()],
     )
     body = agent_call(user, agent, "/github/issues", {"title": "x"})
     verdict = asyncio.run(check(second_agent, "/github/issues", body))
@@ -267,7 +268,11 @@ def test_validator_signs_nothing_on_a_step_that_is_not_its_own_allowed(
 
 def test_validator_answers_over_http(user, agent, second_agent, recorded, registered_service):
     client = TestClient(
-        create_app(second_agent, database_url=registered_service.database_url),
+        create_app(
+            second_agent,
+            admin_service_key="the-admin-service-key",
+            database_url=registered_service.database_url,
+        ),
         headers=registered_service.headers,
     )
     body = agent_call(user, agent, "/notes?day=mon", {})
@@ -304,7 +309,7 @@ def test_cbac_gets_plain_text_intent_as_it_is(user, agent):
 # Credential rows
 
 
-def test_the_validator_writes_both_rows_as_server_out_under_the_agents_call(
+def test_the_validator_writes_server_in_and_server_out_under_the_agents_call(
     user, agent, second_agent, recorded, evidence_rows
 ):
     body = agent_call(user, agent, "/github/issues", {})
@@ -329,7 +334,7 @@ def test_the_validator_writes_both_rows_as_server_out_under_the_agents_call(
     )
     check_row, answer_row = evidence_rows()
     assert (check_row["source"], check_row["request_id"]) == (
-        "server_out",
+        "server_in",
         the_agents_call.signature,
     )
     assert (check_row["auth_method"], check_row["auth_status"]) == (
@@ -422,7 +427,13 @@ def test_validator_records_the_credential_row_once_done_with_what_each_check_fou
 def test_check_answers_only_a_registered_service_and_records_which_one_asked(
     user, agent, second_agent, recorded, registered_service, check_rows
 ):
-    client = TestClient(create_app(second_agent, database_url=registered_service.database_url))
+    client = TestClient(
+        create_app(
+            second_agent,
+            admin_service_key="the-admin-service-key",
+            database_url=registered_service.database_url,
+        )
+    )
     call = {
         "path": "/notes?day=mon",
         "body": agent_call(user, agent, "/notes?day=mon", {}),
@@ -546,3 +557,50 @@ def test_a_call_with_no_sealed_credential_tells_the_adna_gateway_not_to_open_one
 
     assert verdict["allowed"] is True
     assert verdict["use_sealed_credential"] is False
+
+
+def test_the_safelist_is_asked_with_the_admin_service_key(
+    user, agent, second_agent, registered_service, monkeypatch
+):
+    asked = []
+
+    def post(url, json, headers, timeout):
+        asked.append((url, sorted(json["dids"]), headers))
+        request = httpx.Request("POST", url)
+        return httpx.Response(
+            200, json={"status": True, "data": {"safelist": [], "denylist": []}}, request=request
+        )
+
+    monkeypatch.setattr(validator.requests, "post", post)
+    client = TestClient(
+        create_app(
+            second_agent,
+            admin_service_key="the-admin-service-key",
+            database_url=registered_service.database_url,
+        ),
+        headers=registered_service.headers,
+    )
+    tools_call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "refund",
+            "arguments": {},
+            "_meta": workflow_to_metadata(
+                agent.build(payload="call", previous_workflows=user.build(payload="Refund it"))
+            ),
+        },
+    }
+
+    rest = client.post(
+        "/adna-gateway/v1/check",
+        json={"path": "/issues", "body": agent_call(user, agent, "/issues", {})},
+    ).json()
+    mcp = client.post("/adna-gateway/v1/mcp/check", json={"body": json.dumps(tools_call)}).json()
+
+    assert (rest["allowed"], mcp["allowed"]) == (True, True)
+    url = second_agent.provenance.provenance_url.rstrip("/") + "/core/v1/admin/safelist"
+    signers = sorted([user.get_actor_id(), agent.get_actor_id()])
+    expected = (url, signers, {"X-Admin-Service-Key": "the-admin-service-key"})
+    assert asked == [expected, expected]  # once for each endpoint

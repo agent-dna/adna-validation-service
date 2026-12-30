@@ -101,6 +101,7 @@ def test_mcp_check_accepts_a_tools_description_but_does_not_send_it_to_cbac(
     body, _ = signed_tools_call(user, agent)
     app = create_app(
         second_agent,
+        admin_service_key="the-admin-service-key",
         database_url=registered_service.database_url,
         cbac_url=cbac.url,
         cbac_key=cbac.key,
@@ -129,7 +130,9 @@ def test_mcp_check_refusals_are_signed_and_recorded(
     assert recorded[-1].get_latest_envelope().payload == "CBAC said deny (4101)"
 
     # Someone in the workflow not safelisted
-    monkeypatch.setattr(validator, "_fetch_denylist", lambda url, actor_ids: [agent.get_actor_id()])
+    monkeypatch.setattr(
+        validator, "_fetch_denylist", lambda url, actor_ids, key: [agent.get_actor_id()]
+    )
     body, _ = signed_tools_call(user, agent)  # each call is signed anew: a copy is refused
     verdict = asyncio.run(mcp_check(second_agent, body))
     assert verdict["code"] == ADMIN_SAFELIST_CHECK_FAILED
@@ -343,7 +346,11 @@ def test_mcp_answered_signs_nothing_on_a_step_that_is_not_its_own_allowed_for_a_
 
 def test_mcp_answers_over_http(user, agent, second_agent, recorded, registered_service):
     client = TestClient(
-        create_app(second_agent, database_url=registered_service.database_url),
+        create_app(
+            second_agent,
+            admin_service_key="the-admin-service-key",
+            database_url=registered_service.database_url,
+        ),
         headers=registered_service.headers,
     )
     body, _ = signed_tools_call(user, agent)
@@ -358,7 +365,7 @@ def test_mcp_answers_over_http(user, agent, second_agent, recorded, registered_s
     assert "agentdna" in json.loads(result["body"])["result"]["_meta"]
 
 
-def test_mcp_writes_both_rows_as_server_out_under_the_agents_call(
+def test_mcp_writes_server_in_and_server_out_under_the_agents_call(
     user, agent, second_agent, recorded, evidence_rows
 ):
     body, call = signed_tools_call(user, agent)
@@ -377,12 +384,44 @@ def test_mcp_writes_both_rows_as_server_out_under_the_agents_call(
 
     check_row, answer_row = evidence_rows()
     the_agents_call = call.get_latest_envelope().signature
-    assert (check_row["source"], check_row["request_id"]) == ("server_out", the_agents_call)
+    assert (check_row["source"], check_row["request_id"]) == ("server_in", the_agents_call)
     assert [c["check_type"] for c in check_row["checks"]] == ["grade", "safelist", "cbac"]
     assert (answer_row["source"], answer_row["request_id"]) == ("server_out", the_agents_call)
     assert (answer_row["destination"], answer_row["auth_status"]) == (stripe, "accepted")
     assert answer_row["checks"] is None and answer_row["res_info"] is None
     assert "the-stripe-key" not in json.dumps(answer_row)
+
+
+def test_the_calls_a_tool_made_are_recorded_under_the_agents_call(
+    user, agent, second_agent, recorded, evidence_rows
+):
+    # 1. A server running the SDK reports two calls to the same site: refused, then accepted
+    body, call = signed_tools_call(user, agent)
+    verdict = asyncio.run(mcp_check(second_agent, body))
+    calendar_call = {
+        "headers": {"authorization": "Bearer the-calendar-key"},
+        "destination": "calendar.test",
+    }
+    client = TestClient(create_app(second_agent, admin_service_key="unused", database_url="unused"))
+    answer = client.post(
+        "/adna-gateway/v1/mcp/answered",
+        json={
+            "workflow": verdict["workflow"],
+            "status": 200,
+            "body": tool_result("3 meetings"),
+            "backend_calls": [{**calendar_call, "status": 401}, {**calendar_call, "status": 200}],
+        },
+    ).json()
+    assert "body" in answer  # signed, as without them
+
+    # 2. Both are on record under the agent's call, with a fingerprint and never the key
+    refused, accepted = evidence_rows()
+    assert (refused["status_code"], refused["auth_status"]) == (401, "rejected")
+    assert (accepted["status_code"], accepted["auth_status"]) == (200, "accepted")
+    for row in (refused, accepted):
+        assert (row["source"], row["destination"]) == ("server_out", "calendar.test")
+        assert row["request_id"] == call.get_latest_envelope().signature
+        assert row["credential_id"] and "the-calendar-key" not in json.dumps(row)
 
 
 def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_found(
@@ -415,10 +454,12 @@ def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_fou
     cbac.answer, cbac.error = ("allow", 4301), None
     forged = signed_call().replace("4821", "9999")
     not_genuine = asyncio.run(mcp_check(second_agent, forged, cbac.url, cbac.key, key))
-    monkeypatch.setattr(validator, "_fetch_denylist", lambda url, actor_ids: [agent.get_actor_id()])
+    monkeypatch.setattr(
+        validator, "_fetch_denylist", lambda url, actor_ids, key: [agent.get_actor_id()]
+    )
     not_safelisted = asyncio.run(mcp_check(second_agent, signed_call(), cbac.url, cbac.key, key))
 
-    def admin_down(url, actor_ids):
+    def admin_down(url, actor_ids, key):
         raise ConnectionError("provenance layer down")
 
     monkeypatch.setattr(validator, "_fetch_denylist", admin_down)
@@ -455,7 +496,13 @@ def test_mcp_check_records_no_credential_row_without_headers_or_a_signed_call(
 def test_mcp_check_answers_only_a_registered_service_and_records_which_one_asked(
     user, agent, second_agent, recorded, registered_service, check_rows
 ):
-    client = TestClient(create_app(second_agent, database_url=registered_service.database_url))
+    client = TestClient(
+        create_app(
+            second_agent,
+            admin_service_key="the-admin-service-key",
+            database_url=registered_service.database_url,
+        )
+    )
     body, _ = signed_tools_call(user, agent)
     call = {"body": body, "headers": {"Authorization": "Bearer the-agents-key"}}
 

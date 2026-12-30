@@ -72,7 +72,7 @@ def second_agent():
 def recorded(second_agent, monkeypatch):
     """Safelist says yes; recorded steps are kept here instead of sent to the provenance layer."""
     steps = []
-    monkeypatch.setattr(validator, "_fetch_denylist", lambda url, actor_ids: [])
+    monkeypatch.setattr(validator, "_fetch_denylist", lambda url, actor_ids, key: [])
     monkeypatch.setattr(second_agent, "record", steps.append)
     return steps
 
