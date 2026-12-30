@@ -375,7 +375,7 @@ def test_the_calls_a_tool_made_are_recorded_under_the_agents_call(
         "headers": {"authorization": "Bearer the-calendar-key"},
         "destination": "calendar.test",
     }
-    client = TestClient(create_app(second_agent, database_url="unused"))
+    client = TestClient(create_app(second_agent, admin_service_key="unused", database_url="unused"))
     answer = client.post(
         "/adna-gateway/v1/mcp/answered",
         json={
