@@ -138,7 +138,8 @@ from agentdna.http import (
     workflow_to_body,
 )
 from agentdna.mcp.metadata import AGENTDNA_META_KEY, workflow_from_metadata, workflow_to_metadata
-from agentdna.types import VERIFY_HEAVY, VERIFY_LIGHT, IntentWorkflow, load_workflow
+from agentdna.types import VERIFY_HEAVY, IntentWorkflow, load_workflow
+from agentdna.verifier import verify_light
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -757,7 +758,10 @@ def _unauthorized_response() -> JSONResponse:
 
 
 async def _verify_allowed(adna_gateway_identity: AgentDNA, workflow: str) -> IntentWorkflow | None:
-    """The workflow, if it ends in an "allowed" the ADNA Gateway signed, and checks out. Else None."""
+    """
+    The workflow, if it ends in an "allowed" the ADNA Gateway signed, and checks out. Else None.
+    Only the signature is checked, not the age: a slow tool may answer long after its "allowed".
+    """
     try:
         allowed = load_workflow(json.loads(workflow))
         tip = allowed.get_latest_envelope()
@@ -766,10 +770,9 @@ async def _verify_allowed(adna_gateway_identity: AgentDNA, workflow: str) -> Int
         )
     except Exception:
         return None
-    if (
-        not genuine
-        or await asyncio.to_thread(adna_gateway_identity.verify, allowed, VERIFY_LIGHT) != RESULT_OK
-    ):
+    if not genuine:
+        return None
+    if not await asyncio.to_thread(verify_light, adna_gateway_identity.provenance, allowed):
         return None
     return allowed
 
