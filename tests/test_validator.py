@@ -121,7 +121,8 @@ def test_validator_refusals_are_signed_and_recorded(
     assert (verdict["allowed"], verdict["status"], verdict["code"]) == (False, 403, 4101)
     assert recorded[-1].get_latest_envelope().payload == "CBAC said deny (4101)"
 
-    # Signed for another path
+    # Signed for another path (each call is signed anew: a copy is refused)
+    body = agent_call(user, agent, "/github/issues", {"title": "x"})
     verdict = asyncio.run(check(second_agent, "/github/repos/delete", body))
     assert verdict["code"] == HTTP_CALL_SIGNED_FOR_ANOTHER_PATH
 
@@ -132,6 +133,7 @@ def test_validator_refusals_are_signed_and_recorded(
         "_fetch_denylist",
         lambda url, actor_ids, key: asked.extend(actor_ids) or [agent.get_actor_id()],
     )
+    body = agent_call(user, agent, "/github/issues", {"title": "x"})
     verdict = asyncio.run(check(second_agent, "/github/issues", body))
     assert verdict["code"] == ADMIN_SAFELIST_CHECK_FAILED
     assert sorted(asked) == sorted([user.get_actor_id(), agent.get_actor_id()])
@@ -394,12 +396,15 @@ def test_the_adna_gateway_stopping_a_call_after_the_yes_records_its_reason(
 def test_validator_records_the_credential_row_once_done_with_what_each_check_found(
     user, agent, second_agent, recorded, check_rows, cbac
 ):
-    body = agent_call(user, agent, "/github/issues", {"title": "x"})
-    forged = body.replace("Login bug", "Delete the repo")
+    # Each call is signed anew: a copy is refused
+    genuine, misdirected, to_forge = (
+        agent_call(user, agent, "/github/issues", {"title": "x"}) for _ in range(3)
+    )
+    forged = to_forge.replace("Login bug", "Delete the repo")
     key = {"Authorization": "Bearer the-agents-key"}
-    asyncio.run(check(second_agent, "/github/issues", body, cbac.url, cbac.key, key))
+    asyncio.run(check(second_agent, "/github/issues", genuine, cbac.url, cbac.key, key))
     another_path = asyncio.run(
-        check(second_agent, "/github/repos/delete", body, cbac.url, cbac.key, key)
+        check(second_agent, "/github/repos/delete", misdirected, cbac.url, cbac.key, key)
     )
     not_genuine = asyncio.run(
         check(second_agent, "/github/issues", forged, cbac.url, cbac.key, key)
@@ -408,8 +413,8 @@ def test_validator_records_the_credential_row_once_done_with_what_each_check_fou
         check(second_agent, "/github/issues", '{"title": "x"}', cbac.url, cbac.key, key)
     )  # unsigned
 
-    intent_id = workflow_from_body(body)[0].id
-    assert [row["intent_id"] for row in check_rows] == [intent_id] * 3
+    intent_ids = [workflow_from_body(body)[0].id for body in (genuine, misdirected, forged)]
+    assert [row["intent_id"] for row in check_rows] == intent_ids
     skipped = [("safelist", "skipped", ""), ("cbac", "skipped", "")]
     assert [row["checks"] for row in check_rows] == [  # in the order they ran
         [("grade", "passed", ""), ("safelist", "passed", ""), ("cbac", "passed", "")],
@@ -494,7 +499,12 @@ def test_a_sealed_credential_carried_to_another_app_lets_the_call_go_on_with_the
     body, headers = sealed_call(sealing, agent)
     check_sealed(second_agent, body, headers, "https://api.stripe.com")
 
-    verdict = check_sealed(second_agent, body, headers, "https://your-site.atlassian.net")
+    next_call = agent.build(
+        payload=build_http_call_payload("POST", "/stripe/v1/refunds", "{}", "application/json"),
+        previous_workflows=workflow_from_body(body)[0],
+    )
+    next_body = json.dumps(workflow_to_body(next_call))
+    verdict = check_sealed(second_agent, next_body, headers, "https://your-site.atlassian.net")
 
     assert verdict["allowed"] is True  # the call goes on
     assert verdict["use_sealed_credential"] is False  # with the route's own key

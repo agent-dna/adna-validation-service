@@ -3,6 +3,7 @@
 import asyncio
 import json
 
+import pytest
 from agentdna.error import (
     ADMIN_SAFELIST_CHECK_FAILED,
     GRADE_VERIFICATION_FAILED_HEAVY,
@@ -132,6 +133,7 @@ def test_mcp_check_refusals_are_signed_and_recorded(
     monkeypatch.setattr(
         validator, "_fetch_denylist", lambda url, actor_ids, key: [agent.get_actor_id()]
     )
+    body, _ = signed_tools_call(user, agent)  # each call is signed anew: a copy is refused
     verdict = asyncio.run(mcp_check(second_agent, body))
     assert verdict["code"] == ADMIN_SAFELIST_CHECK_FAILED
 
@@ -197,6 +199,31 @@ def test_mcp_answered_signs_the_result_on_the_agents_call_so_the_relay_accepts_i
     }
     assert successor.get_latest_envelope().from_ == second_agent.get_actor_id()
     assert recorded == []  # a success is recorded when the person's code records the task
+
+
+def test_a_replayed_tools_call_is_refused_without_recording(user, agent, second_agent, recorded):
+    pytest.importorskip("agentdna.replay")  # from the SDK version that added it
+    body, _ = signed_tools_call(user, agent)
+
+    assert asyncio.run(mcp_check(second_agent, body))["allowed"]
+    replayed = asyncio.run(mcp_check(second_agent, body))
+
+    assert (replayed["allowed"], replayed["status"]) == (False, 403)
+    assert recorded == []
+
+
+def test_a_tool_may_answer_an_hour_after_its_allowed(
+    user, agent, second_agent, recorded, monkeypatch
+):
+    replay = pytest.importorskip("agentdna.replay")  # from the SDK version that added it
+    body, _ = signed_tools_call(user, agent)
+    allowed = asyncio.run(mcp_check(second_agent, body))["workflow"]
+
+    an_hour_later = replay._current_time() + 3600
+    monkeypatch.setattr(replay, "_current_time", lambda: an_hour_later)
+    result = asyncio.run(mcp_answered(second_agent, allowed, 200, tool_result("re_1")))
+
+    assert "agentdna" in json.loads(result["body"])["result"]["_meta"]
 
 
 def test_mcp_answered_signs_and_records_a_tool_error(user, agent, second_agent, recorded):
@@ -400,8 +427,13 @@ def test_the_calls_a_tool_made_are_recorded_under_the_agents_call(
 def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_found(
     user, agent, second_agent, recorded, check_rows, monkeypatch, cbac
 ):
-    body, _ = signed_tools_call(user, agent)
-    forged = body.replace("4821", "9999")
+    intent_ids = []
+
+    def signed_call():  # each call is signed anew: a copy is refused
+        body, call = signed_tools_call(user, agent)
+        intent_ids.append(call.id)
+        return body
+
     key = {"Authorization": "Bearer the-agents-key"}
 
     def failed(check_type, answer):  # its message is the reason the Service was given
@@ -413,27 +445,27 @@ def test_mcp_check_records_the_credential_row_once_done_with_what_each_check_fou
         ("cbac", "passed", ""),
     )
 
-    asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
-    asyncio.run(mcp_check(second_agent, body, None, "", key))  # CBAC off
+    asyncio.run(mcp_check(second_agent, signed_call(), cbac.url, cbac.key, key))
+    asyncio.run(mcp_check(second_agent, signed_call(), None, "", key))  # CBAC off
     cbac.answer = ("deny", 4101)
-    denied = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
+    denied = asyncio.run(mcp_check(second_agent, signed_call(), cbac.url, cbac.key, key))
     cbac.error = RuntimeError("CBAC is down")
-    cbac_down = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
+    cbac_down = asyncio.run(mcp_check(second_agent, signed_call(), cbac.url, cbac.key, key))
     cbac.answer, cbac.error = ("allow", 4301), None
+    forged = signed_call().replace("4821", "9999")
     not_genuine = asyncio.run(mcp_check(second_agent, forged, cbac.url, cbac.key, key))
     monkeypatch.setattr(
         validator, "_fetch_denylist", lambda url, actor_ids, key: [agent.get_actor_id()]
     )
-    not_safelisted = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
+    not_safelisted = asyncio.run(mcp_check(second_agent, signed_call(), cbac.url, cbac.key, key))
 
     def admin_down(url, actor_ids, key):
         raise ConnectionError("provenance layer down")
 
     monkeypatch.setattr(validator, "_fetch_denylist", admin_down)
-    safelist_down = asyncio.run(mcp_check(second_agent, body, cbac.url, cbac.key, key))
+    safelist_down = asyncio.run(mcp_check(second_agent, signed_call(), cbac.url, cbac.key, key))
 
-    intent_id = validator._parse_tools_call(body)[1].id
-    assert [row["intent_id"] for row in check_rows] == [intent_id] * 7
+    assert [row["intent_id"] for row in check_rows] == intent_ids
     assert [row["checks"] for row in check_rows] == [  # in the order they ran
         [grade, safelist, cbac_passed],
         [grade, safelist, ("cbac", "disabled", "")],  # CBAC off
